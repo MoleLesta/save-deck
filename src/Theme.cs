@@ -9,29 +9,29 @@ namespace SaveDeck
 {
     internal static class Theme
     {
-        // Light studio theme: off-white surfaces, charcoal text, deepened accents
-        // (tuned for contrast on light backgrounds).
-        public static readonly Color Bg = Color.FromArgb(247, 248, 250);
-        public static readonly Color BgTop = Color.FromArgb(238, 240, 245);
-        public static readonly Color Card = Color.FromArgb(255, 255, 255);
-        public static readonly Color CardAlt = Color.FromArgb(247, 248, 250);
-        public static readonly Color Surface = Color.FromArgb(236, 239, 245);
-        public static readonly Color SurfaceHover = Color.FromArgb(226, 232, 242);
-        public static readonly Color Border = Color.FromArgb(209, 213, 224);
-        public static readonly Color BorderSoft = Color.FromArgb(226, 230, 238);
+        // Dark glass gaming theme: deep charcoal glass surfaces with cyan/violet
+        // neon accents (matches the approved mockup).
+        public static readonly Color Bg = Color.FromArgb(10, 12, 16);
+        public static readonly Color BgTop = Color.FromArgb(16, 19, 26);
+        public static readonly Color Card = Color.FromArgb(22, 26, 35);
+        public static readonly Color CardAlt = Color.FromArgb(28, 34, 46);
+        public static readonly Color Surface = Color.FromArgb(34, 40, 54);
+        public static readonly Color SurfaceHover = Color.FromArgb(46, 54, 72);
+        public static readonly Color Border = Color.FromArgb(58, 66, 84);
+        public static readonly Color BorderSoft = Color.FromArgb(40, 46, 60);
 
-        public static readonly Color Text = Color.FromArgb(22, 25, 32);
-        public static readonly Color Muted = Color.FromArgb(91, 100, 114);
-        public static readonly Color Faint = Color.FromArgb(138, 147, 163);
+        public static readonly Color Text = Color.FromArgb(232, 236, 243);
+        public static readonly Color Muted = Color.FromArgb(148, 163, 184);
+        public static readonly Color Faint = Color.FromArgb(110, 122, 142);
 
-        public static readonly Color Cyan = Color.FromArgb(8, 145, 178);
-        public static readonly Color Indigo = Color.FromArgb(79, 70, 229);
-        public static readonly Color Violet = Color.FromArgb(124, 58, 237);
-        public static readonly Color Green = Color.FromArgb(5, 150, 105);
-        public static readonly Color Amber = Color.FromArgb(217, 119, 6);
-        public static readonly Color Red = Color.FromArgb(220, 38, 38);
-        public static readonly Color Blue = Color.FromArgb(37, 99, 235);
-        public static readonly Color Pink = Color.FromArgb(219, 39, 119);
+        public static readonly Color Cyan = Color.FromArgb(45, 212, 238);
+        public static readonly Color Indigo = Color.FromArgb(129, 140, 248);
+        public static readonly Color Violet = Color.FromArgb(167, 139, 250);
+        public static readonly Color Green = Color.FromArgb(52, 211, 153);
+        public static readonly Color Amber = Color.FromArgb(251, 191, 36);
+        public static readonly Color Red = Color.FromArgb(248, 113, 113);
+        public static readonly Color Blue = Color.FromArgb(96, 165, 250);
+        public static readonly Color Pink = Color.FromArgb(244, 114, 182);
 
         public static readonly Font H1 = new Font("Segoe UI Semibold", 21f, FontStyle.Bold, GraphicsUnit.Point);
         public static readonly Font H2 = new Font("Segoe UI Semibold", 13f, FontStyle.Bold, GraphicsUnit.Point);
@@ -116,7 +116,7 @@ namespace SaveDeck
                 // Windows 11: tint the caption with the app palette instead of the OS accent.
                 int caption = ColorRef(BgTop);
                 int border = ColorRef(BorderSoft);
-                int text = ColorRef(Color.FromArgb(22, 25, 32));
+                int text = ColorRef(Color.FromArgb(232, 236, 243));
                 DwmSetWindowAttribute(form.Handle, 35, ref caption, 4);
                 DwmSetWindowAttribute(form.Handle, 34, ref border, 4);
                 DwmSetWindowAttribute(form.Handle, 36, ref text, 4);
