@@ -156,33 +156,41 @@ namespace SaveDeck
 
         private static void DrawGoogleG(Graphics g, Rectangle bounds, bool on)
         {
-            int size = Math.Min(bounds.Width, bounds.Height) - 12;
+            int size = Math.Min(bounds.Width, bounds.Height) - 8;
             if (size < 8) size = 8;
-            Rectangle box = new Rectangle(
-                bounds.X + (bounds.Width - size) / 2,
-                bounds.Y + (bounds.Height - size) / 2,
-                size - 1, size - 1);
-            float w = Math.Max(2f, size / 5f);
-            Rectangle arcBox = new Rectangle(
-                box.X + (int)Math.Ceiling(w / 2f), box.Y + (int)Math.Ceiling(w / 2f),
-                Math.Max(1, box.Width - (int)w), Math.Max(1, box.Height - (int)w));
+            int thick = Math.Max(2, (int)Math.Round(size * 0.36f));
+            int x = bounds.X + (bounds.Width - size) / 2;
+            int y = bounds.Y + (bounds.Height - size) / 2;
             Color red = on ? Color.FromArgb(234, 67, 53) : Color.FromArgb(170, 170, 170);
             Color yellow = on ? Color.FromArgb(251, 188, 5) : Color.FromArgb(165, 165, 165);
             Color green = on ? Color.FromArgb(52, 168, 83) : Color.FromArgb(160, 160, 160);
             Color blue = on ? Color.FromArgb(66, 133, 244) : Color.FromArgb(155, 155, 155);
-            using (Pen pRed = new Pen(red, w))
-            using (Pen pYellow = new Pen(yellow, w))
-            using (Pen pGreen = new Pen(green, w))
-            using (Pen pBlue = new Pen(blue, w))
+            // Filled ring sectors (flat radial edges), clockwise from the east axis:
+            // blue right side, green bottom-right, yellow bottom-left, red across the top.
+            // Sweeps overlap slightly so no hairline gaps show between segments.
+            FillRingSector(g, x, y, size, thick, 190f, 123f, red);
+            FillRingSector(g, x, y, size, thick, 110f, 83f, yellow);
+            FillRingSector(g, x, y, size, thick, 50f, 63f, green);
+            FillRingSector(g, x, y, size, thick, 310f, 100f, blue);
+            int barHeight = Math.Max(1, thick / 2);
+            using (SolidBrush b = new SolidBrush(blue))
+                g.FillRectangle(b, x + size / 2, y + size / 2 - barHeight / 2, size / 2, barHeight);
+        }
+
+        private static void FillRingSector(Graphics g, int x, int y, int size, int thick, float start, float sweep, Color color)
+        {
+            int inset = thick / 2;
+            Rectangle outer = new Rectangle(x, y, Math.Max(1, size - 1), Math.Max(1, size - 1));
+            int innerSize = Math.Max(1, size - thick);
+            int innerInset = (size - innerSize) / 2;
+            Rectangle inner = new Rectangle(x + innerInset, y + innerInset, Math.Max(1, innerSize - 1), Math.Max(1, innerSize - 1));
+            using (System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath())
             {
-                // Clockwise from the east axis: blue right side, green bottom-right,
-                // yellow bottom-left, red across the top back to blue.
-                g.DrawArc(pRed, arcBox, 188f, 122f);
-                g.DrawArc(pYellow, arcBox, 112f, 78f);
-                g.DrawArc(pGreen, arcBox, 52f, 62f);
-                g.DrawArc(pBlue, arcBox, 308f, 104f);
-                using (SolidBrush b = new SolidBrush(blue))
-                    g.FillRectangle(b, box.X + box.Width / 2, box.Y + box.Height / 2 - (int)(w / 2), box.Width / 2, (int)Math.Ceiling(w));
+                path.AddArc(outer, start, sweep);
+                path.AddArc(inner, start + sweep, -sweep);
+                path.CloseFigure();
+                using (SolidBrush b = new SolidBrush(color))
+                    g.FillPath(b, path);
             }
         }
     }
