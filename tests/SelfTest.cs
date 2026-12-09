@@ -946,6 +946,38 @@ namespace SaveDeck
                       { return b.Profile != "Beta"; }),
                 "deleting an updated backup permanently removes its stale cloud copy too");
 
+            // Deleting the rolling "latest" also purges same-profile legacy timestamped
+            // folders in the cloud mirror, so no incarnation of the deleted backup can
+            // resurrect as cloud-only entries.
+            cfg.CloudEnabled = false;
+            BackupInfo gammaSnap = m.BackupProfile("Beta", "manual", null);
+            CloudSync.UploadSnapshotLocal(cfg, gammaSnap, null);
+            string gammaMirrorProfile = Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "Beta");
+            string gammaLegacy = Path.Combine(gammaMirrorProfile, "20261201-111111-111");
+            FileUtil.CopyTree(Path.Combine(gammaMirrorProfile, "latest"), gammaLegacy, null, "backup");
+            Check(Directory.Exists(gammaLegacy) && Directory.Exists(Path.Combine(gammaMirrorProfile, "latest")),
+                "setup: legacy cloud folder sits beside the rolling latest in the mirror");
+            m.DeleteBackup(gammaSnap);
+            Check(!Directory.Exists(gammaMirrorProfile) &&
+                  CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
+                      { return b.Profile != "Beta"; }),
+                "deleting latest also purges legacy cloud folders of the same profile");
+
+            // Cloud-only profile with no rolling copy anywhere: mirror prune keeps only
+            // its newest legacy snapshot (a lone cloud backup is never auto-deleted).
+            string orphanMirror = Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "Orphan");
+            for (int i = 1; i <= 3; i++)
+            {
+                string fake = Path.Combine(orphanMirror, "20200102-00000" + i + "-000");
+                Directory.CreateDirectory(fake);
+                File.WriteAllText(Path.Combine(fake, "backup.ini"), "fake");
+            }
+            CloudSync.PruneLocalSnapshots(cfg, "Orphan");
+            string[] orphanLeft = Directory.GetDirectories(orphanMirror);
+            Check(orphanLeft.Length == 1 &&
+                  Path.GetFileName(orphanLeft[0]) == "20200102-000003-000",
+                "mirror prune keeps only the newest legacy snapshot for a cloud-only profile");
+
             // Delete-all for a profile: every local + cloud copy goes, profile untouched.
             BackupInfo keep1 = m.BackupProfile("Alpha", "manual", null);
             CloudSync.UploadSnapshotLocal(cfg, keep1, null);

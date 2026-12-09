@@ -1923,6 +1923,7 @@ namespace SaveDeck
                            : "Local copy on this PC: will be deleted.") +
                        (hasCloud && !backup.CloudOnly ? "\r\nCloud copy in Google Drive: will be deleted too." : "") +
                        (CloudConnected() && !hasCloud ? "\r\nIts Google Drive copy (if one exists) will also be deleted." : "") +
+                       (!CloudConnected() && !backup.CloudOnly ? "\r\nGoogle Drive is not connected, so a cloud copy (if one exists) cannot be deleted now - sign in first if you want it gone from Drive too." : "") +
                        "\r\n\r\nThis cannot be undone.";
             }
 

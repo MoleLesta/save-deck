@@ -280,6 +280,7 @@ namespace SaveDeck
                     foreach (string d in Directory.GetDirectories(localDir)) localNames.Add(Path.GetFileName(d));
                 }
                 List<string> staleIds = new List<string>();
+                List<string> staleFolderIds = new List<string>();
                 foreach (KeyValuePair<string, string> entry in listing.IdByName)
                 {
                     if (localNames.Contains(entry.Key))
@@ -289,19 +290,83 @@ namespace SaveDeck
                             PruneRemoteStaleFiles(cfg, entry.Value, Path.Combine(localDir ?? "", entry.Key), depth + 1);
                         continue;
                     }
-                    staleIds.Add(entry.Value);
+                    string entryMime;
+                    if (listing.MimeByName.TryGetValue(entry.Key, out entryMime) && entryMime == FolderMime)
+                        staleFolderIds.Add(entry.Value);
+                    else
+                        staleIds.Add(entry.Value);
                 }
                 foreach (string id in staleIds)
                 {
-                    try
-                    {
-                        ApiRequest(cfg, "DELETE",
-                            "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(id), null, null);
-                    }
-                    catch { }
+                    try { ApiDeleteId(cfg, id); }
+                    catch (Exception ex) { LogCloud(ex); }
+                }
+                foreach (string id in staleFolderIds)
+                {
+                    try { DeleteRemoteTree(cfg, id); }
+                    catch (Exception ex) { LogCloud(ex); }
                 }
             }
             catch { }
+        }
+
+        /// <summary>
+        /// Permanently deletes one Drive object. A 404 (already gone) counts as success so
+        /// retries and racing background cleanup stay idempotent.
+        /// </summary>
+        private static void ApiDeleteId(AppConfig cfg, string id)
+        {
+            try
+            {
+                ApiRequest(cfg, "DELETE",
+                    "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(id), null, null);
+            }
+            catch (CloudException ex)
+            {
+                if (ex.Message != null && ex.Message.Contains("(404)")) return;
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Permanently deletes a Drive folder and everything inside it, bottom-up: files
+        /// first, then subfolders, then the folder itself once empty. This matters because
+        /// a single files.delete (or trash) call on a non-empty folder fails with 403
+        /// ("may not have granted the app write access to all of the children") under the
+        /// drive.file scope — even though every child is individually deletable. Seen in
+        /// the wild: deleted backups silently surviving in Drive and resurrecting locally.
+        /// </summary>
+        private static void DeleteRemoteTree(AppConfig cfg, string folderId)
+        {
+            DeleteRemoteTree(cfg, folderId, 0);
+        }
+
+        private static void DeleteRemoteTree(AppConfig cfg, string folderId, int depth)
+        {
+            if (depth > 32) throw new CloudException("That cloud backup folder is nested too deeply to delete.");
+            FolderListing listing = LoadListing(cfg, folderId,
+                new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase));
+            List<KeyValuePair<string, string>> entries =
+                new List<KeyValuePair<string, string>>(listing.IdByName);
+            entries.Sort(delegate(KeyValuePair<string, string> a, KeyValuePair<string, string> b)
+            {
+                return string.Compare(a.Key, b.Key, StringComparison.OrdinalIgnoreCase);
+            });
+            foreach (KeyValuePair<string, string> entry in entries)
+            {
+                string mime;
+                listing.MimeByName.TryGetValue(entry.Key, out mime);
+                if (mime == FolderMime) continue;
+                ApiDeleteId(cfg, entry.Value);
+            }
+            foreach (KeyValuePair<string, string> entry in entries)
+            {
+                string mime;
+                listing.MimeByName.TryGetValue(entry.Key, out mime);
+                if (mime != FolderMime) continue;
+                DeleteRemoteTree(cfg, entry.Value, depth + 1);
+            }
+            ApiDeleteId(cfg, folderId);
         }
 
         private const string FolderMime = "application/vnd.google-apps.folder";
@@ -370,10 +435,9 @@ namespace SaveDeck
                     if (!hasRolling && i == 0) continue;
                     try
                     {
-                        ApiRequest(cfg, "DELETE",
-                            "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(items[i][0]), null, null);
+                        DeleteRemoteTree(cfg, items[i][0]);
                     }
-                    catch { }
+                    catch (Exception ex) { LogCloud(ex); }
                 }
             }
             catch { }
@@ -670,9 +734,11 @@ namespace SaveDeck
 
         /// <summary>
         /// Cloud cleanup for the rolling model: permanently deletes legacy timestamped
-        /// snapshot folders in Drive for every profile that has a rolling "latest"
-        /// (already in Drive, or locally ready to upload). Returns the cleaned listing.
-        /// Best effort — failures leave the listing untouched.
+        /// snapshot folders in Drive. A profile with a rolling "latest" (in Drive, or
+        /// locally ready to upload) loses ALL its legacy folders; a cloud-only profile
+        /// with no rolling copy anywhere keeps just its newest legacy snapshot (so a lone
+        /// cloud backup is never auto-deleted) and loses the older duplicates. Returns
+        /// the cleaned listing; failures are logged and the entry stays listed.
         /// </summary>
         private static List<BackupInfo> PruneCloudLegacy(AppConfig cfg, List<BackupInfo> result, string backupRoot)
         {
@@ -680,11 +746,23 @@ namespace SaveDeck
             {
                 HashSet<string> cleanProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 HashSet<string> seenProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, BackupInfo> newestLegacyByProfile =
+                    new Dictionary<string, BackupInfo>(StringComparer.OrdinalIgnoreCase);
                 foreach (BackupInfo info in result)
                 {
                     string key = SaveBackups.SafeName(info.Profile);
                     seenProfiles.Add(key);
                     if (SaveBackups.IsRollingName(SnapshotNameOf(info))) cleanProfiles.Add(key);
+                    else
+                    {
+                        BackupInfo current;
+                        if (!newestLegacyByProfile.TryGetValue(key, out current) ||
+                            info.Created.CompareTo(current.Created) > 0 ||
+                            (info.Created == current.Created &&
+                             string.Compare(SnapshotNameOf(info), SnapshotNameOf(current),
+                                 StringComparison.OrdinalIgnoreCase) > 0))
+                            newestLegacyByProfile[key] = info;
+                    }
                 }
                 if (!string.IsNullOrEmpty(backupRoot))
                 {
@@ -694,22 +772,24 @@ namespace SaveDeck
                         if (local != null && local.IsLatest) cleanProfiles.Add(key);
                     }
                 }
-                if (cleanProfiles.Count == 0) return result;
 
                 List<BackupInfo> kept = new List<BackupInfo>();
                 foreach (BackupInfo info in result)
                 {
+                    string key = SaveBackups.SafeName(info.Profile);
                     bool legacy = !SaveBackups.IsRollingName(SnapshotNameOf(info));
-                    if (legacy && cleanProfiles.Contains(SaveBackups.SafeName(info.Profile)) &&
-                        !string.IsNullOrEmpty(info.CloudId))
+                    BackupInfo newestLegacy;
+                    bool isNewestLegacy = newestLegacyByProfile.TryGetValue(key, out newestLegacy) &&
+                                          object.ReferenceEquals(newestLegacy, info);
+                    bool prune = legacy && !string.IsNullOrEmpty(info.CloudId) &&
+                                 (cleanProfiles.Contains(key) || !isNewestLegacy);
+                    if (prune)
                     {
                         try
                         {
-                            ApiRequest(cfg, "DELETE",
-                                "https://www.googleapis.com/drive/v3/files/" +
-                                Uri.EscapeDataString(info.CloudId), null, null);
+                            DeleteRemoteTree(cfg, info.CloudId);
                         }
-                        catch { kept.Add(info); }
+                        catch (Exception ex) { LogCloud(ex); kept.Add(info); }
                         continue;
                     }
                     kept.Add(info);
@@ -882,9 +962,50 @@ namespace SaveDeck
         }
 
         /// <summary>
+        /// Raw (name, id) pairs of every snapshot folder a profile holds in Drive,
+        /// straight from the folder listings — no backup.ini download involved, so a
+        /// snapshot whose metadata fails to download is still found (and deletable).
+        /// </summary>
+        private static List<KeyValuePair<string, string>> RemoteSnapshotEntries(AppConfig cfg, string profile)
+        {
+            List<KeyValuePair<string, string>> result = new List<KeyValuePair<string, string>>();
+            string rootId = FindFolder(cfg, RootFolderName, "root");
+            if (rootId.Length == 0) return result;
+            FolderListing rootListing = LoadListing(cfg, rootId,
+                new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase));
+            string profileId = "";
+            foreach (KeyValuePair<string, string> entry in rootListing.IdByName)
+            {
+                string mime;
+                if (!rootListing.MimeByName.TryGetValue(entry.Key, out mime) || mime != FolderMime) continue;
+                if (string.Equals(SaveBackups.SafeName(entry.Key), SaveBackups.SafeName(profile),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    profileId = entry.Value;
+                    break;
+                }
+            }
+            if (profileId.Length == 0) return result;
+            FolderListing profileListing = LoadListing(cfg, profileId,
+                new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase));
+            foreach (KeyValuePair<string, string> entry in profileListing.IdByName)
+            {
+                string mime;
+                if (!profileListing.MimeByName.TryGetValue(entry.Key, out mime) || mime != FolderMime) continue;
+                result.Add(entry);
+            }
+            return result;
+        }
+
+        /// <summary>
         /// Deletes one snapshot's copy from the cloud (Drive-folder mirror folder, or the
         /// Drive folder via the API in OAuth mode). Accepts a local or cloud-only
-        /// BackupInfo. Returns 1 when a cloud copy was deleted, 0 when none exists.
+        /// BackupInfo. Returns how many cloud snapshot folders were removed (0 when the
+        /// profile has no matching cloud copy). Deleting the rolling "latest" also purges
+        /// the same profile's legacy timestamped cloud folders — earlier incarnations of
+        /// the same rolling snapshot — so a deleted backup can never resurrect from Drive.
+        /// Throws when a matching cloud copy exists but cannot be deleted, so callers can
+        /// keep the local copy intact for a retry.
         /// </summary>
         public static int DeleteCloudSnapshot(AppConfig cfg, BackupInfo snapshot)
         {
@@ -893,16 +1014,20 @@ namespace SaveDeck
             string name = SnapshotNameOf(snapshot);
             if (profile.Length == 0 || !IsSafeNameSegment(name))
                 throw new CloudException("That backup has an unsafe name and cannot be deleted from the cloud.");
+            bool isLatest = string.Equals(name, SaveBackups.LatestName, StringComparison.OrdinalIgnoreCase);
 
             if (IsSignedIn(cfg))
             {
-                BackupInfo match = null;
-                foreach (BackupInfo c in ListCloudBackupsOAuth(cfg))
-                    if (SameCloudSnapshot(snapshot, c)) { match = c; break; }
-                if (match == null || string.IsNullOrEmpty(match.CloudId)) return 0;
-                ApiRequest(cfg, "DELETE",
-                    "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(match.CloudId), null, null);
-                return 1;
+                int removed = 0;
+                foreach (KeyValuePair<string, string> entry in RemoteSnapshotEntries(cfg, profile))
+                {
+                    bool match = string.Equals(entry.Key, name, StringComparison.OrdinalIgnoreCase);
+                    bool legacyDuplicate = isLatest && !SaveBackups.IsRollingName(entry.Key);
+                    if (!match && !legacyDuplicate) continue;
+                    DeleteRemoteTree(cfg, entry.Value);
+                    removed++;
+                }
+                return removed;
             }
 
             if (!string.IsNullOrEmpty(cfg.CloudDrivePath))
@@ -916,10 +1041,26 @@ namespace SaveDeck
                 if (!string.Equals(Path.GetFileName(full), name, StringComparison.OrdinalIgnoreCase) ||
                     !(full + "\\").StartsWith(profileRoot + "\\", StringComparison.OrdinalIgnoreCase))
                     throw new CloudException("Refusing to delete a cloud folder outside the SaveDeck Backups folder.");
-                if (!Directory.Exists(full)) return 0;
-                FileUtil.DeleteTreeSafe(full);
-                PruneEmptyMirrorProfile(cfg, profile);
-                return 1;
+                int removed = 0;
+                if (Directory.Exists(full))
+                {
+                    FileUtil.DeleteTreeSafe(full);
+                    removed++;
+                }
+                if (isLatest && Directory.Exists(profileRoot))
+                {
+                    foreach (string dir in Directory.GetDirectories(profileRoot))
+                    {
+                        string snapName = Path.GetFileName(dir);
+                        if (SaveBackups.IsRollingName(snapName)) continue;
+                        if (snapName.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) ||
+                            snapName.EndsWith(".__old", StringComparison.OrdinalIgnoreCase)) continue;
+                        FileUtil.DeleteTreeSafe(dir);
+                        removed++;
+                    }
+                }
+                if (removed > 0) PruneEmptyMirrorProfile(cfg, profile);
+                return removed;
             }
             return 0;
         }
@@ -930,14 +1071,13 @@ namespace SaveDeck
             if (cfg == null || string.IsNullOrEmpty(profile)) return 0;
             if (IsSignedIn(cfg))
             {
+                // Raw folder entries (not the parsed listing) so snapshots whose
+                // backup.ini cannot be downloaded are still deleted. A failure throws,
+                // leaving the rest for a retry instead of reporting a false success.
                 int removed = 0;
-                foreach (BackupInfo c in ListCloudBackupsOAuth(cfg))
+                foreach (KeyValuePair<string, string> entry in RemoteSnapshotEntries(cfg, profile))
                 {
-                    if (!string.Equals(SaveBackups.SafeName(c.Profile), SaveBackups.SafeName(profile),
-                            StringComparison.OrdinalIgnoreCase)) continue;
-                    if (string.IsNullOrEmpty(c.CloudId)) continue;
-                    ApiRequest(cfg, "DELETE",
-                        "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(c.CloudId), null, null);
+                    DeleteRemoteTree(cfg, entry.Value);
                     removed++;
                 }
                 return removed;
