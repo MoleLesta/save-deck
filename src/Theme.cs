@@ -9,36 +9,37 @@ namespace SaveDeck
 {
     internal static class Theme
     {
-        // Deep navy background with cyan / indigo / emerald accents.
-        public static readonly Color Bg = Color.FromArgb(9, 13, 24);
-        public static readonly Color BgTop = Color.FromArgb(15, 22, 39);
-        public static readonly Color Card = Color.FromArgb(18, 26, 44);
-        public static readonly Color CardAlt = Color.FromArgb(26, 38, 63);
-        public static readonly Color Surface = Color.FromArgb(30, 43, 70);
-        public static readonly Color SurfaceHover = Color.FromArgb(40, 57, 90);
-        public static readonly Color Border = Color.FromArgb(46, 62, 92);
-        public static readonly Color BorderSoft = Color.FromArgb(38, 52, 78);
+        // Light studio theme: off-white surfaces, charcoal text, deepened accents
+        // (tuned for contrast on light backgrounds).
+        public static readonly Color Bg = Color.FromArgb(247, 248, 250);
+        public static readonly Color BgTop = Color.FromArgb(238, 240, 245);
+        public static readonly Color Card = Color.FromArgb(255, 255, 255);
+        public static readonly Color CardAlt = Color.FromArgb(247, 248, 250);
+        public static readonly Color Surface = Color.FromArgb(236, 239, 245);
+        public static readonly Color SurfaceHover = Color.FromArgb(226, 232, 242);
+        public static readonly Color Border = Color.FromArgb(209, 213, 224);
+        public static readonly Color BorderSoft = Color.FromArgb(226, 230, 238);
 
-        public static readonly Color Text = Color.FromArgb(237, 243, 252);
-        public static readonly Color Muted = Color.FromArgb(158, 174, 198);
-        public static readonly Color Faint = Color.FromArgb(108, 124, 150);
+        public static readonly Color Text = Color.FromArgb(22, 25, 32);
+        public static readonly Color Muted = Color.FromArgb(91, 100, 114);
+        public static readonly Color Faint = Color.FromArgb(138, 147, 163);
 
-        public static readonly Color Cyan = Color.FromArgb(45, 212, 238);
-        public static readonly Color Indigo = Color.FromArgb(129, 140, 248);
-        public static readonly Color Violet = Color.FromArgb(167, 139, 250);
-        public static readonly Color Green = Color.FromArgb(52, 211, 153);
-        public static readonly Color Amber = Color.FromArgb(251, 191, 36);
-        public static readonly Color Red = Color.FromArgb(248, 113, 113);
-        public static readonly Color Blue = Color.FromArgb(96, 165, 250);
-        public static readonly Color Pink = Color.FromArgb(244, 114, 182);
+        public static readonly Color Cyan = Color.FromArgb(8, 145, 178);
+        public static readonly Color Indigo = Color.FromArgb(79, 70, 229);
+        public static readonly Color Violet = Color.FromArgb(124, 58, 237);
+        public static readonly Color Green = Color.FromArgb(5, 150, 105);
+        public static readonly Color Amber = Color.FromArgb(217, 119, 6);
+        public static readonly Color Red = Color.FromArgb(220, 38, 38);
+        public static readonly Color Blue = Color.FromArgb(37, 99, 235);
+        public static readonly Color Pink = Color.FromArgb(219, 39, 119);
 
         public static readonly Font H1 = new Font("Segoe UI Semibold", 21f, FontStyle.Bold, GraphicsUnit.Point);
         public static readonly Font H2 = new Font("Segoe UI Semibold", 13f, FontStyle.Bold, GraphicsUnit.Point);
         public static readonly Font H3 = new Font("Segoe UI Semibold", 10.5f, FontStyle.Bold, GraphicsUnit.Point);
-        public static readonly Font Body = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
-        public static readonly Font BodyBold = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
-        public static readonly Font Small = new Font("Segoe UI", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
-        public static readonly Font SmallBold = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold, GraphicsUnit.Point);
+        public static readonly Font Body = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Point);
+        public static readonly Font BodyBold = new Font("Segoe UI Semibold", 10f, FontStyle.Bold, GraphicsUnit.Point);
+        public static readonly Font Small = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
+        public static readonly Font SmallBold = new Font("Segoe UI Semibold", 9f, FontStyle.Bold, GraphicsUnit.Point);
         public static readonly Font Mono = new Font("Consolas", 9f, FontStyle.Regular, GraphicsUnit.Point);
 
         public static GraphicsPath Round(Rectangle r, int radius)
@@ -115,7 +116,7 @@ namespace SaveDeck
                 // Windows 11: tint the caption with the app palette instead of the OS accent.
                 int caption = ColorRef(BgTop);
                 int border = ColorRef(BorderSoft);
-                int text = ColorRef(Color.FromArgb(237, 243, 252));
+                int text = ColorRef(Color.FromArgb(22, 25, 32));
                 DwmSetWindowAttribute(form.Handle, 35, ref caption, 4);
                 DwmSetWindowAttribute(form.Handle, 34, ref border, 4);
                 DwmSetWindowAttribute(form.Handle, 36, ref text, 4);

@@ -73,6 +73,9 @@ namespace SaveDeck
         private ModernButton backupsButton;
 
         private CardPanel launchCard;
+        private CardPanel displayGroup;
+        private CardPanel perfGroup;
+        private CardPanel overlayGroup;
         private Label launchTitle;
         private Label consoleFieldLabel;
         private Label displayFieldLabel;
@@ -404,8 +407,8 @@ namespace SaveDeck
         private void BuildSidebar()
         {
             sidebar = new Panel();
-            sidebar.BackColor = Theme.CardAlt;
-            sidebar.SetBounds(0, 122, 104, 600);
+            sidebar.BackColor = Color.FromArgb(23, 26, 33);
+            sidebar.SetBounds(0, 122, 124, 600);
             Controls.Add(sidebar);
 
             profilesNavButton = MakeSideButton("Profiles", "\uE77B", 16);
@@ -439,7 +442,9 @@ namespace SaveDeck
             b.Text = text;
             b.Glyph = glyph;
             b.Font = Theme.SmallBold;
-            b.SetBounds(12, y, 80, 56);
+            b.AlignLeft = true;
+            b.ForeColor = Color.FromArgb(199, 205, 216);
+            b.SetBounds(12, y, 100, 56);
             b.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             sidebar.Controls.Add(b);
             return b;
@@ -453,42 +458,55 @@ namespace SaveDeck
             launchCard.SetBounds(700, 426, RightColumnWidth, 290);
             launchPage.Controls.Add(launchCard);
 
+            displayGroup = new CardPanel();
+            displayGroup.Elevated = false;
+            displayGroup.Radius = 12;
+            launchCard.Controls.Add(displayGroup);
+            perfGroup = new CardPanel();
+            perfGroup.Elevated = false;
+            perfGroup.Radius = 12;
+            launchCard.Controls.Add(perfGroup);
+            overlayGroup = new CardPanel();
+            overlayGroup.Elevated = false;
+            overlayGroup.Radius = 12;
+            launchCard.Controls.Add(overlayGroup);
+
             Label title = MakeSectionLabel("LAUNCH", 18, 12);
             launchTitle = title;
             launchCard.Controls.Add(title);
 
             Label consoleLabel = MakeFieldLabel("Console", 18, 34);
             consoleFieldLabel = consoleLabel;
-            launchCard.Controls.Add(consoleLabel);
+            displayGroup.Controls.Add(consoleLabel);
 
             consoleSeg = new SegmentedControl();
             consoleSeg.Items = new string[] { "Xbox Series X", "Xbox Series S" };
             consoleSeg.Accent = Theme.Cyan;
             consoleSeg.SetBounds(18, 52, 336, 34);
             consoleSeg.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            launchCard.Controls.Add(consoleSeg);
+            displayGroup.Controls.Add(consoleSeg);
 
             Label displayLabel = MakeFieldLabel("Start display mode", 18, 96);
             displayFieldLabel = displayLabel;
-            launchCard.Controls.Add(displayLabel);
+            displayGroup.Controls.Add(displayLabel);
 
             displaySeg = new SegmentedControl();
             displaySeg.Items = new string[] { "Windowed", "Fullscreen" };
             displaySeg.Accent = Theme.Violet;
             displaySeg.SetBounds(18, 114, 336, 34);
             displaySeg.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            launchCard.Controls.Add(displaySeg);
+            displayGroup.Controls.Add(displaySeg);
 
             Label fgLabel = MakeFieldLabel("DLSS Frame Generation", 18, 154);
             frameGenFieldLabel = fgLabel;
-            launchCard.Controls.Add(fgLabel);
+            perfGroup.Controls.Add(fgLabel);
 
             frameGenSeg = new SegmentedControl();
             frameGenSeg.Items = new string[] { "Off", "x2", "x3", "x4" };
             frameGenSeg.Accent = Theme.Green;
             frameGenSeg.SetBounds(18, 172, 336, 30);
             frameGenSeg.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            launchCard.Controls.Add(frameGenSeg);
+            perfGroup.Controls.Add(frameGenSeg);
 
             frameGenStatusLabel = new Label();
             frameGenStatusLabel.Text = "Off. The runner will use the normal frame rate.";
@@ -498,30 +516,30 @@ namespace SaveDeck
             frameGenStatusLabel.AutoEllipsis = true;
             frameGenStatusLabel.SetBounds(18, 206, 336, 18);
             frameGenStatusLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            launchCard.Controls.Add(frameGenStatusLabel);
+            perfGroup.Controls.Add(frameGenStatusLabel);
 
             Label capLabel = MakeFieldLabel("FPS cap", 18, 178);
             fpsCapFieldLabel = capLabel;
-            launchCard.Controls.Add(capLabel);
+            perfGroup.Controls.Add(capLabel);
 
             fpsCapSelect = new SelectControl();
             fpsCapSelect.Accent = Theme.Cyan;
             fpsCapSelect.Items = new string[] { "Default", "30", "40", "60", "72", "90", "120", "144", "165", "240" };
             fpsCapSelect.SetBounds(194, 174, 160, 30);
             fpsCapSelect.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            launchCard.Controls.Add(fpsCapSelect);
+            perfGroup.Controls.Add(fpsCapSelect);
 
             fpsToggle = new ToggleSwitch();
             fpsToggle.Text = "FPS counter";
             fpsToggle.Accent = Theme.Green;
             fpsToggle.SetBounds(18, 258, 160, 28);
-            launchCard.Controls.Add(fpsToggle);
+            overlayGroup.Controls.Add(fpsToggle);
 
             mapMouseToggle = new ToggleSwitch();
             mapMouseToggle.Text = "Map mouse";
             mapMouseToggle.Accent = Theme.Cyan;
             mapMouseToggle.SetBounds(186, 258, 168, 28);
-            launchCard.Controls.Add(mapMouseToggle);
+            overlayGroup.Controls.Add(mapMouseToggle);
 
             launchTip = new ToolTip();
             launchTip.InitialDelay = 1200;
@@ -549,7 +567,7 @@ namespace SaveDeck
             launchHint.BackColor = Color.Transparent;
             launchHint.SetBounds(18, 286, 336, 18);
             launchHint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            launchCard.Controls.Add(launchHint);
+            overlayGroup.Controls.Add(launchHint);
 
             launchButton = new ModernButton();
             launchButton.Text = "Launch game";
@@ -644,12 +662,12 @@ namespace SaveDeck
             int bodyTop = 122;
             int bodyBottom = h - StatusHeight - 60;
             int pageH = Math.Max(180, bodyBottom - bodyTop);
-            int pageW = Math.Max(300, w - 116 - 24);
+            int pageW = Math.Max(300, w - 132 - 24);
 
             statusBar.SetBounds(0, h - StatusHeight, w, StatusHeight);
-            if (sidebar != null) sidebar.SetBounds(0, bodyTop, 104, pageH);
-            if (profilesPage != null) profilesPage.SetBounds(116, bodyTop, pageW, pageH);
-            if (launchPage != null) launchPage.SetBounds(116, bodyTop, pageW, pageH);
+            if (sidebar != null) sidebar.SetBounds(0, bodyTop, 124, pageH);
+            if (profilesPage != null) profilesPage.SetBounds(132, bodyTop, pageW, pageH);
+            if (launchPage != null) launchPage.SetBounds(132, bodyTop, pageW, pageH);
 
             bool compact = pageH < 620;
             int bannerH = compact ? 164 : 184;
@@ -684,48 +702,52 @@ namespace SaveDeck
                 setActiveButton.SetBounds(pageW - 230, 44, 210, 40);
                 openDataButton.SetBounds(pageW - 230, 92, 210, 34);
             }
-            if (profilesNavButton != null) profilesNavButton.SetBounds(12, 16, 80, 56);
-            if (backupsButton != null) backupsButton.SetBounds(12, 96, 80, 56);
-            if (launchNavButton != null) launchNavButton.SetBounds(12, 176, 80, 56);
+            if (profilesNavButton != null) profilesNavButton.SetBounds(12, 16, 100, 56);
+            if (backupsButton != null) backupsButton.SetBounds(12, 96, 100, 56);
+            if (launchNavButton != null) launchNavButton.SetBounds(12, 176, 100, 56);
 
             launchCard.SetBounds(0, 0, pageW, pageH);
             int lw = pageW - 40;
-            bool twoCol = !compact && pageW >= 900;
-            if (twoCol)
+            if (!compact && pageW >= 900)
             {
                 int lw2 = (lw - 16) / 2;
                 int x2 = 20 + lw2 + 16;
                 launchTitle.SetBounds(20, 16, 220, 18);
-                consoleFieldLabel.SetBounds(20, 44, 240, 18);
-                consoleSeg.SetBounds(20, 64, lw2, 34);
-                displayFieldLabel.SetBounds(20, 112, 240, 18);
-                displaySeg.SetBounds(20, 132, lw2, 34);
-                frameGenFieldLabel.SetBounds(20, 180, 240, 18);
-                frameGenSeg.SetBounds(20, 200, lw2, 34);
-                frameGenStatusLabel.SetBounds(20, 240, lw2, 16);
-                fpsCapFieldLabel.SetBounds(x2, 44, 150, 18);
-                fpsCapSelect.SetBounds(x2, 64, lw2, 34);
-                fpsToggle.SetBounds(x2, 116, lw2, 32);
-                mapMouseToggle.SetBounds(x2, 156, lw2, 32);
-                launchHint.SetBounds(x2, 204, lw2, 36);
+                displayGroup.SetBounds(20, 44, lw2, 164);
+                perfGroup.SetBounds(x2, 44, lw2, 164);
+                overlayGroup.SetBounds(20, 224, lw2, 124);
+                consoleFieldLabel.SetBounds(16, 12, 240, 18);
+                consoleSeg.SetBounds(16, 34, lw2 - 32, 34);
+                displayFieldLabel.SetBounds(16, 82, 240, 18);
+                displaySeg.SetBounds(16, 102, lw2 - 32, 34);
+                frameGenFieldLabel.SetBounds(16, 12, 240, 18);
+                frameGenSeg.SetBounds(16, 34, lw2 - 32, 34);
+                frameGenStatusLabel.SetBounds(16, 74, lw2 - 32, 16);
+                fpsCapFieldLabel.SetBounds(16, 104, 150, 18);
+                fpsCapSelect.SetBounds(16, 124, lw2 - 32, 34);
+                fpsToggle.SetBounds(16, 14, lw2 - 32, 32);
+                mapMouseToggle.SetBounds(16, 54, lw2 - 32, 32);
+                launchHint.SetBounds(16, 94, lw2 - 32, 18);
                 launchHint.Visible = true;
             }
             else
             {
-                int ly = 16;
-                launchTitle.SetBounds(20, ly, 220, 18);
-                consoleFieldLabel.SetBounds(20, ly + 22, 240, 18);
-                consoleSeg.SetBounds(20, ly + 42, lw, 28);
-                displayFieldLabel.SetBounds(20, ly + 82, 240, 18);
-                displaySeg.SetBounds(20, ly + 102, lw, 28);
-                frameGenFieldLabel.SetBounds(20, ly + 142, 240, 18);
-                frameGenSeg.SetBounds(20, ly + 162, lw, 28);
-                frameGenStatusLabel.SetBounds(20, ly + 196, lw, 16);
-                fpsCapFieldLabel.SetBounds(20, ly + 222, 150, 18);
-                fpsCapSelect.SetBounds(20 + lw - 160, ly + 216, 160, 30);
-                fpsToggle.SetBounds(20, ly + 252, (lw - 8) / 2, 28);
-                mapMouseToggle.SetBounds(20 + (lw - 8) / 2 + 8, ly + 252, (lw - 8) / 2, 28);
-                launchHint.SetBounds(20, ly + 286, lw, 18);
+                launchTitle.SetBounds(20, 16, 220, 18);
+                displayGroup.SetBounds(20, 44, lw, 150);
+                perfGroup.SetBounds(20, 206, lw, 168);
+                overlayGroup.SetBounds(20, 386, lw, 96);
+                consoleFieldLabel.SetBounds(16, 12, 240, 18);
+                consoleSeg.SetBounds(16, 34, lw - 32, 32);
+                displayFieldLabel.SetBounds(16, 78, 240, 18);
+                displaySeg.SetBounds(16, 98, lw - 32, 32);
+                frameGenFieldLabel.SetBounds(16, 12, 240, 18);
+                frameGenSeg.SetBounds(16, 34, lw - 32, 32);
+                frameGenStatusLabel.SetBounds(16, 72, lw - 32, 16);
+                fpsCapFieldLabel.SetBounds(16, 96, 150, 18);
+                fpsCapSelect.SetBounds(16, 116, lw - 32, 32);
+                fpsToggle.SetBounds(16, 14, (lw - 40) / 2, 30);
+                mapMouseToggle.SetBounds(16 + (lw - 40) / 2 + 8, 14, (lw - 40) / 2, 30);
+                launchHint.SetBounds(16, 54, lw - 32, 18);
                 launchHint.Visible = pageH >= 560;
             }
             launchButton.SetBounds(20, pageH - 64, pageW - 40, 48);
@@ -737,7 +759,7 @@ namespace SaveDeck
         private void LayoutRunnerRow(int h)
         {
             if (runnerRow == null) return;
-            runnerRow.SetBounds(120, h - StatusHeight - 48, Math.Max(300, profilesCard.Width), 42);
+            runnerRow.SetBounds(132, h - StatusHeight - 48, Math.Max(300, profilesCard.Width), 42);
             if (runnerRow.Controls.Count < 4) return;
             Control label = runnerRow.Controls[0];
             Control box = runnerRow.Controls[1];

@@ -289,7 +289,7 @@ namespace SaveDeck
     public sealed class CardPanel : Panel
     {
         public Color Accent = Color.Empty;
-        public int Radius = 20;
+        public int Radius = 14;
         public bool Elevated = true;
 
         public CardPanel()
