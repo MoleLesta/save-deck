@@ -100,8 +100,8 @@ namespace SaveDeck
                     else if (k == "backupdir") c.BackupDir = v;
                     else if (k == "cloud") c.CloudEnabled = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                     else if (k == "cloudclientid") c.CloudClientId = v;
-                    else if (k == "cloudclientsecret") c.CloudClientSecret = v;
-                    else if (k == "cloudrefresh") c.CloudRefreshToken = v;
+                    else if (k == "cloudclientsecret") c.CloudClientSecret = UnprotectCloudValue(v);
+                    else if (k == "cloudrefresh") c.CloudRefreshToken = UnprotectCloudValue(v);
                     else if (k == "cloudfolder") c.CloudFolderId = v;
                     else if (k == "cloudemail") c.CloudEmail = v;
                     else if (k == "clouddrivepath") c.CloudDrivePath = v;
@@ -109,6 +109,33 @@ namespace SaveDeck
             }
             catch { }
             return c;
+        }
+
+        // Cloud credentials are encrypted at rest with DPAPI (current user) and stored
+        // as "dpapi:<base64>". Plain legacy values still load unchanged.
+        private static readonly byte[] CloudEntropy = Encoding.UTF8.GetBytes("SaveDeckCloudV1");
+
+        internal static string ProtectCloudValue(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            try
+            {
+                byte[] data = ProtectedData.Protect(Encoding.UTF8.GetBytes(value), CloudEntropy, DataProtectionScope.CurrentUser);
+                return "dpapi:" + Convert.ToBase64String(data);
+            }
+            catch { return value; }
+        }
+
+        internal static string UnprotectCloudValue(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            if (!value.StartsWith("dpapi:", StringComparison.Ordinal)) return value;
+            try
+            {
+                byte[] data = ProtectedData.Unprotect(Convert.FromBase64String(value.Substring(6)), CloudEntropy, DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(data);
+            }
+            catch { return ""; }
         }
 
         public void Save(string path)
@@ -133,8 +160,8 @@ namespace SaveDeck
                 sb.AppendLine("backupdir=" + (BackupDir ?? ""));
                 sb.AppendLine("cloud=" + (CloudEnabled ? "1" : "0"));
                 sb.AppendLine("cloudclientid=" + (CloudClientId ?? ""));
-                sb.AppendLine("cloudclientsecret=" + (CloudClientSecret ?? ""));
-                sb.AppendLine("cloudrefresh=" + (CloudRefreshToken ?? ""));
+                sb.AppendLine("cloudclientsecret=" + ProtectCloudValue(CloudClientSecret));
+                sb.AppendLine("cloudrefresh=" + ProtectCloudValue(CloudRefreshToken));
                 sb.AppendLine("cloudfolder=" + (CloudFolderId ?? ""));
                 sb.AppendLine("cloudemail=" + (CloudEmail ?? ""));
                 sb.AppendLine("clouddrivepath=" + (CloudDrivePath ?? ""));

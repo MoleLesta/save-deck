@@ -111,6 +111,7 @@ namespace SaveDeck
 
             cloudSignButton = MakeButton("", ButtonKind.Secondary, Theme.Cyan, 270, 124, 52);
             cloudSignButton.ShowGoogleIcon = true;
+            cloudSignButton.AccessibleName = "Sign in to Google";
             cloudUploadButton = MakeButton("Upload backups", ButtonKind.Ghost, Theme.Muted, 330, 124, 160);
             cloudSignButton.Click += delegate { CloudSignInOut(); };
             cloudUploadButton.Click += delegate { CloudUploadAll(); };

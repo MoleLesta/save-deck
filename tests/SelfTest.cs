@@ -761,6 +761,21 @@ namespace SaveDeck
             catch (CloudException) { uploadRefused = true; }
             Check(uploadRefused, "upload refuses to run while signed out");
 
+            AppConfig secretCfg = new AppConfig();
+            secretCfg.CloudClientSecret = "test-secret-value";
+            secretCfg.CloudRefreshToken = "test-refresh-value";
+            string secretCfgPath = Path.Combine(root, "cloud-settings.ini");
+            secretCfg.Save(secretCfgPath);
+            string savedSettings = File.ReadAllText(secretCfgPath);
+            Check(savedSettings.IndexOf("test-secret-value") < 0 &&
+                  savedSettings.IndexOf("test-refresh-value") < 0 &&
+                  savedSettings.IndexOf("dpapi:") >= 0,
+                "cloud secret and refresh token are encrypted at rest");
+            AppConfig loadedCfg = AppConfig.Load(secretCfgPath);
+            Check(loadedCfg.CloudClientSecret == "test-secret-value" &&
+                  loadedCfg.CloudRefreshToken == "test-refresh-value",
+                "encrypted cloud credentials round-trip");
+
             string driveFolder = CloudSync.FindGoogleDriveFolder();
             Check(driveFolder == null || Directory.Exists(driveFolder),
                 "Drive folder detection is safe when Drive is absent");

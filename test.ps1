@@ -8,7 +8,7 @@ if (-not (Test-Path -LiteralPath $csc)) { throw "C# compiler not found: $csc" }
 
 $out = Join-Path $env:TEMP 'SaveDeck.SelfTest.exe'
 & $csc /nologo /target:exe /langversion:5 /out:"$out" `
-    /reference:System.dll /reference:System.Core.dll `
+    /reference:System.dll /reference:System.Core.dll /reference:System.Security.dll `
     /reference:System.IO.Compression.dll `
     (Join-Path $root 'src\Core.cs') `
     (Join-Path $root 'src\RunnerUpdates.cs') `
