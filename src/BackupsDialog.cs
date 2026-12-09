@@ -11,8 +11,6 @@ namespace SaveDeck
 {
     public sealed class BackupsDialog : Form
     {
-        private static readonly string[] KeepItems = new string[] { "5", "10", "15", "20", "30" };
-
         private readonly Manager manager;
         private readonly AppConfig config;
         private readonly Action afterChange;
@@ -25,7 +23,6 @@ namespace SaveDeck
         private Label countLabel;
         private SelectControl profileSelect;
         private ToggleSwitch autoToggle;
-        private SelectControl keepSelect;
         private ModernButton backupButton;
         private ModernButton restoreButton;
         private ModernButton deleteButton;
@@ -107,23 +104,8 @@ namespace SaveDeck
             autoToggle.CheckedChanged += delegate { SaveOptions(); };
             Controls.Add(autoToggle);
 
-            Label keepLabel = new Label();
-            keepLabel.Text = "Keep last";
-            keepLabel.Font = Theme.SmallBold;
-            keepLabel.ForeColor = Theme.Muted;
-            keepLabel.BackColor = Color.Transparent;
-            keepLabel.SetBounds(280, 134, 70, 18);
-            Controls.Add(keepLabel);
-
-            keepSelect = new SelectControl();
-            keepSelect.Accent = Theme.Cyan;
-            keepSelect.Items = KeepItems;
-            keepSelect.SetBounds(352, 126, 104, 30);
-            keepSelect.SelectionChanged += delegate { SaveOptions(); };
-            Controls.Add(keepSelect);
-
             countLabel = new Label();
-            countLabel.Text = "0 snapshots";
+            countLabel.Text = "0 backups";
             countLabel.Font = Theme.Small;
             countLabel.ForeColor = Theme.Muted;
             countLabel.BackColor = Color.Transparent;
@@ -134,24 +116,23 @@ namespace SaveDeck
             list = new BackupListView();
             list.SetBounds(24, 168, ClientSize.Width - 48, 306);
             list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
-            list.Columns.Add("When", 176);
-            list.Columns.Add("Trigger", 126);
-            list.Columns.Add("Size", 90);
-            list.Columns.Add("Files", 62);
+            list.Columns.Add("When", 190);
+            list.Columns.Add("Size", 100);
+            list.Columns.Add("Files", 80);
             list.Columns.Add("Folder", 240);
             list.Resize += delegate
             {
-                int fixedWidth = 176 + 126 + 90 + 62;
+                int fixedWidth = 190 + 100 + 80;
                 int last = list.ClientSize.Width - fixedWidth - 4;
-                if (last > 120) list.Columns[4].Width = last;
+                if (last > 120) list.Columns[3].Width = last;
             };
             list.SelectedIndexChanged += delegate { RefreshButtons(); };
             list.DoubleClick += delegate { RestoreSelected(); };
             Controls.Add(list);
 
             backupButton = MakeButton("Back up now", ButtonKind.Primary, Theme.Cyan, 24, 486, 150);
-            restoreButton = MakeButton("Restore selected", ButtonKind.Success, Theme.Green, 182, 486, 148);
-            deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 338, 486, 128);
+            restoreButton = MakeButton("Restore", ButtonKind.Success, Theme.Green, 182, 486, 120);
+            deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 310, 486, 140);
             ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 474, 486, 118);
             ModernButton closeButton = MakeButton("Close", ButtonKind.Ghost, Theme.Muted,
                 ClientSize.Width - 24 - 100, 486, 100);
@@ -163,7 +144,7 @@ namespace SaveDeck
             closeButton.Click += delegate { Close(); };
 
             statusLabel = new Label();
-            statusLabel.Text = "Automatic sync runs on startup, after each session, while idle, and before switches or deletes.";
+            statusLabel.Text = "Backups are made automatically. You can also press Back up now.";
             statusLabel.Font = Theme.Small;
             statusLabel.ForeColor = Theme.Faint;
             statusLabel.BackColor = Color.Transparent;
@@ -192,13 +173,19 @@ namespace SaveDeck
         }
 
         /// <summary>
-        /// Combines current profiles with profile names that now exist only as snapshots, so a
-        /// deleted profile can still be selected and restored from its backups.
+        /// Profile choices are the profiles that actually have backups (plus, when the
+        /// dialog is opened for a live profile, that profile so a first backup can be
+        /// made). A deleted profile can still be selected and restored from its backups.
         /// </summary>
         private void LoadProfileChoices()
         {
-            List<string> names = manager.ListBackupProfiles();
-            if (!string.IsNullOrEmpty(profileName) &&
+            RebuildProfileChoices(true);
+        }
+
+        private void RebuildProfileChoices(bool includeCurrent)
+        {
+            List<string> names = SaveBackups.Profiles(manager.BackupRoot);
+            if (includeCurrent && !string.IsNullOrEmpty(profileName) &&
                 !names.Exists(delegate(string n)
                 {
                     return string.Equals(n, profileName, StringComparison.OrdinalIgnoreCase);
@@ -275,19 +262,6 @@ namespace SaveDeck
         {
             loading = true;
             autoToggle.SetCheckedSilent(config.BackupsEnabled);
-            int keep = Manager.NormalizeBackupKeep(config.BackupKeep);
-            int idx = Array.IndexOf(KeepItems, keep.ToString());
-            if (idx < 0)
-            {
-                // Keep a hand-configured count (e.g. 42) visible instead of silently
-                // collapsing it to 10 on the next options save.
-                string[] items = new string[KeepItems.Length + 1];
-                Array.Copy(KeepItems, items, KeepItems.Length);
-                items[KeepItems.Length] = keep.ToString();
-                keepSelect.Items = items;
-                idx = KeepItems.Length;
-            }
-            keepSelect.SetSelectedSilent(idx);
             loading = false;
         }
 
@@ -295,18 +269,12 @@ namespace SaveDeck
         {
             if (loading) return;
             config.BackupsEnabled = autoToggle.Checked;
-            int keep;
-            if (int.TryParse(keepSelect.SelectedText, out keep)) config.BackupKeep = keep;
             config.Save(AppPaths.ConfigFile);
-
-            // Retention is applied when a new snapshot is taken, never merely because the
-            // keep-count control changed: lowering it must not delete snapshots (the only
-            // copy of a deleted profile may be among them) without an explicit action.
             RefreshList();
 
             SetStatus(config.BackupsEnabled
-                ? "Automatic backups on. Keeping the last " + Manager.NormalizeBackupKeep(config.BackupKeep) + "."
-                : "Automatic backups off. You can still press Back up now.",
+                ? "Automatic backups are on."
+                : "Automatic backups are off. Press Back up now to make one.",
                 config.BackupsEnabled ? Theme.Green : Theme.Amber);
         }
 
@@ -326,7 +294,6 @@ namespace SaveDeck
                 foreach (BackupInfo b in items)
                 {
                     ListViewItem item = new ListViewItem(b.CreatedText);
-                    item.SubItems.Add(b.KindLabel);
                     item.SubItems.Add(b.SizeText);
                     item.SubItems.Add(b.Files.ToString());
                     item.SubItems.Add(Path.GetFileName(b.Dir));
@@ -339,7 +306,7 @@ namespace SaveDeck
                 list.EndUpdate();
             }
 
-            countLabel.Text = items.Count + (items.Count == 1 ? " snapshot" : " snapshots");
+            countLabel.Text = items.Count + (items.Count == 1 ? " backup" : " backups");
             pathLabel.Text = manager.BackupRoot + (config.BackupsEnabled ? "" : "  -  automatic backups off");
             UpdateSubtitle();
 
@@ -376,7 +343,6 @@ namespace SaveDeck
             restoreButton.Enabled = has;
             deleteButton.Enabled = has;
             autoToggle.Enabled = !running;
-            keepSelect.Enabled = !running;
             if (running && statusLabel != null)
                 SetStatus("Close the game before backing up or restoring saves.", Theme.Amber);
             else if (!exists && !string.IsNullOrEmpty(profileName) && statusLabel != null)
@@ -384,7 +350,7 @@ namespace SaveDeck
                     Theme.Amber);
             else if (statusLabel != null && statusLabel.ForeColor == Theme.Amber &&
                      (statusLabel.Text.IndexOf("no longer exists", StringComparison.OrdinalIgnoreCase) >= 0))
-                SetStatus("Automatic sync runs on startup, after each session, while idle, and before switches or deletes.",
+                SetStatus("Backups are made automatically. You can also press Back up now.",
                     Theme.Faint);
         }
 
@@ -499,7 +465,17 @@ namespace SaveDeck
             try
             {
                 manager.DeleteBackup(backup);
+                bool lastForProfile = !string.IsNullOrEmpty(profileName) &&
+                                      manager.ListBackups(profileName).Count == 0;
                 RefreshList();
+                if (lastForProfile)
+                {
+                    // No backups left for this profile: its entry leaves the selector too,
+                    // instead of lingering as a selectable but empty profile.
+                    profileName = "";
+                    RebuildProfileChoices(false);
+                    RefreshList();
+                }
                 SetStatus("Deleted a backup from " + backup.CreatedText + ".", Theme.Cyan);
             }
             catch (Exception ex)
@@ -617,7 +593,7 @@ namespace SaveDeck
             TextRenderer.DrawText(g, "No backups yet", Theme.H3,
                 new Rectangle(10, cy, Width - 20, 24), Theme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, "Press Back up now, or let the automatic backup run at the next launch.",
+            TextRenderer.DrawText(g, "Press Back up now, or play once and a backup is made automatically.",
                 Theme.Small, new Rectangle(10, cy + 26, Width - 20, 20), Theme.Faint,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         }
@@ -681,31 +657,18 @@ namespace SaveDeck
                         TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
                     break;
                 case 1:
-                {
-                    string kind = b == null ? "" : b.KindLabel;
-                    Color tone = Theme.Muted;
-                    if (kind == "Manual") tone = Theme.Cyan;
-                    else if (kind == "After game") tone = Theme.Green;
-                    else if (kind == "Before switch" || kind == "Before delete" || kind == "Before restore") tone = Theme.Amber;
-                    TextRenderer.DrawText(g, kind, Theme.Small,
-                        new Rectangle(cell.X + 10, row.Y, cell.Width - 14, row.Height), tone,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-                        TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
-                    break;
-                }
-                case 2:
                     TextRenderer.DrawText(g, b == null ? "" : b.SizeText, Theme.Small,
                         new Rectangle(cell.X + 10, row.Y, cell.Width - 14, row.Height), muted,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                         TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
                     break;
-                case 3:
+                case 2:
                     TextRenderer.DrawText(g, b == null ? "" : b.Files.ToString(), Theme.Small,
                         new Rectangle(cell.X + 10, row.Y, cell.Width - 14, row.Height), muted,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                         TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
                     break;
-                case 4:
+                case 3:
                     TextRenderer.DrawText(g, b == null ? "" : Path.GetFileName(b.Dir), Theme.Small,
                         new Rectangle(cell.X + 10, row.Y, cell.Width - 14, row.Height), faint,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter |

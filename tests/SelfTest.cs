@@ -734,6 +734,12 @@ namespace SaveDeck
             Check(!SaveBackups.IsManagedSnapshot(cfg.BackupDir, foreign.Dir),
                 "an unmanaged folder is not treated as a snapshot");
 
+            BackupInfo betaBackup = m.BackupProfile("Beta", "manual", null);
+            m.DeleteBackup(betaBackup);
+            Check(m.ListBackups("Beta").Count == 0 &&
+                  !Directory.Exists(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta")),
+                "deleting the last backup removes the profile entry folder");
+
             Console.WriteLine("Profile separation (no shared aliases)");
             string nameError;
             Check(!Manager.IsValidProfileName(".hidden", out nameError) &&

@@ -782,6 +782,10 @@ namespace SaveDeck
                 throw new InvalidOperationException(
                     "Refusing to delete a folder that is not a managed save backup.");
             FileUtil.DeleteTreeSafe(backup.Dir);
+            string owner = !string.IsNullOrEmpty(backup.Profile)
+                ? backup.Profile
+                : Path.GetFileName(Path.GetDirectoryName(backup.Dir.TrimEnd('\\')));
+            if (!string.IsNullOrEmpty(owner)) SaveBackups.PruneEmptyProfileFolder(BackupRoot, owner);
         }
 
         /// <summary>Name of the profile the data junction currently points at, or null.</summary>

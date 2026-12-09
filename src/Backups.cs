@@ -24,26 +24,6 @@ namespace SaveDeck
         /// <summary>The snapshot also preserved the profile's settings.ini (whole-profile treatment).</summary>
         public bool HasSettings;
 
-        public string KindLabel
-        {
-            get
-            {
-                string k = (Kind ?? "").Trim().ToLowerInvariant();
-                if (k == "manual") return "Manual";
-                if (k == "before launch") return "Before launch";
-                if (k == "after game") return "After game";
-                if (k == "before switch") return "Before switch";
-                if (k == "before delete") return "Before delete";
-                if (k == "before restore") return "Before restore";
-                if (k == "automatic") return "Automatic";
-                if (k == "startup") return "Startup sync";
-                if (k == "auto sync" || k == "sync") return "Auto sync";
-                if (k == "before close") return "Before close";
-                if (k == "rescue") return "Rescue";
-                return Kind.Length == 0 ? "Backup" : Kind;
-            }
-        }
-
         public string CreatedText
         {
             get { return Created == DateTime.MinValue ? "" : Created.ToString("yyyy-MM-dd  HH:mm:ss"); }
@@ -58,7 +38,7 @@ namespace SaveDeck
         {
             get
             {
-                return CreatedText + "  -  " + KindLabel + "  -  " + SizeText +
+                return CreatedText + "  -  " + SizeText +
                        "  -  " + Files + (Files == 1 ? " file" : " files");
             }
         }
@@ -519,6 +499,29 @@ namespace SaveDeck
                 catch { }
             }
             return removed;
+        }
+
+        /// <summary>
+        /// Removes a profile's snapshot folder once it holds no managed snapshots anymore
+        /// (only empty shell or stale .partial folders may remain), so a profile whose
+        /// backups were all deleted leaves no entry behind in the backup browser.
+        /// </summary>
+        public static void PruneEmptyProfileFolder(string root, string profile)
+        {
+            try
+            {
+                string dir = ProfileRoot(root, profile);
+                if (!Directory.Exists(dir)) return;
+                if (List(root, profile).Count > 0) return;
+                foreach (string entry in Directory.GetFileSystemEntries(dir))
+                {
+                    if (File.Exists(entry)) return;
+                    if (!Path.GetFileName(entry).EndsWith(".partial", StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+                FileUtil.DeleteTreeSafe(dir);
+            }
+            catch { }
         }
 
         /// <summary>True only for snapshots\&lt;profile&gt;\&lt;snapshot&gt; with our metadata.</summary>

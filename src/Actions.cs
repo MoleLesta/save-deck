@@ -662,8 +662,8 @@ namespace SaveDeck
 
             if (made > 0)
             {
-                string note = "Synced " + made + (made == 1 ? " profile" : " profiles") +
-                    " to isolated backups (" + FileUtil.FormatBytes(bytes) + ").";
+                string note = "Backed up " + made + (made == 1 ? " profile" : " profiles") +
+                    " (" + FileUtil.FormatBytes(bytes) + ").";
                 SetStatus(note, Theme.Green, false);
                 return "  " + note;
             }
