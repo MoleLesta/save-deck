@@ -33,6 +33,7 @@ namespace SaveDeck
             openDataButton.Click += OpenActiveFolder;
             backupsButton.Click += OpenBackups;
             launchButton.Click += LaunchGame;
+            profilesLaunchButton.Click += LaunchGame; // Profiles-tab shortcut: literally the same action
             list.DoubleClick += ListDoubleClick;
             list.SelectedIndexChanged += delegate { UpdateSelectedInfo(); };
             consoleSeg.SelectionChanged += SeriesChanged;
@@ -809,6 +810,19 @@ namespace SaveDeck
                 launchButton.Text = sel != null ? "Launch game with " + sel.Name : "Launch game";
             }
             if (!launching) launchButton.Enabled = !game;
+
+            // Profiles-tab shortcut button mirrors the main Launch button's state.
+            if (profilesLaunchButton != null)
+            {
+                profilesLaunchButton.Text = game ? "Game is running" : "Launch";
+                profilesLaunchButton.Enabled = launchButton.Enabled;
+                if (tips != null)
+                    tips.SetToolTip(profilesLaunchButton, game
+                        ? "The game is already running"
+                        : !string.IsNullOrEmpty(activeName)
+                            ? "Launch the game with \"" + activeName + "\" using your Launch settings"
+                            : "Launch the game using your Launch settings");
+            }
 
             UpdateSelectionChrome();
             UpdateFrameGenUi();

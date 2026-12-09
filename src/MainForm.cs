@@ -49,6 +49,7 @@ namespace SaveDeck
         private ModernButton renameButton;
         private ModernButton deleteButton;
         private ModernButton purgeButton;
+        private ModernButton profilesLaunchButton;
         private ProfileListView list;
 
         private Panel sidebar;
@@ -283,6 +284,8 @@ namespace SaveDeck
             {
                 countPill.Left = Math.Max(0, top.ClientSize.Width - countPill.Width - 2);
                 profilesSubtitle.Width = Math.Max(200, top.ClientSize.Width - 140);
+                if (profilesLaunchButton != null)
+                    profilesLaunchButton.Left = Math.Max(0, top.ClientSize.Width - profilesLaunchButton.Width - 2);
             };
 
             newButton = MakeToolButton(top, "New profile", "New profile", 0, 66, 118, ButtonKind.Secondary, Theme.Cyan);
@@ -292,12 +295,17 @@ namespace SaveDeck
             deleteButton = MakeToolButton(top, "Delete", "Delete", 454, 66, 80, ButtonKind.Danger, Theme.Red);
             purgeButton = MakeToolButton(top, "Purge deleted", "Purge deleted", 540, 66, 124, ButtonKind.Ghost, Theme.Amber);
             purgeButton.Visible = false;
+            // Small shortcut to the Launch tab's main button: same handler, same
+            // settings, launches the ACTIVE profile without changing tabs.
+            profilesLaunchButton = MakeToolButton(top, "Launch", "Launch", 680, 66, 150, ButtonKind.Primary, Theme.Cyan);
+            profilesLaunchButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             newButton.Glyph = "\uE710";
             importButton.Glyph = "\uE8B7";
             duplicateButton.Glyph = "\uE8C8";
             renameButton.Glyph = "\uE70F";
             deleteButton.Glyph = "\uE74D";
             purgeButton.Glyph = "\uE74D";
+            profilesLaunchButton.Glyph = "\uE768";
 
             list = new ProfileListView();
             list.Dock = DockStyle.Fill;
@@ -452,6 +460,7 @@ namespace SaveDeck
             tips.SetToolTip(duplicateButton, "Copy the selected profile");
             tips.SetToolTip(renameButton, "Rename the selected profile");
             tips.SetToolTip(deleteButton, "Permanently delete the selected profile");
+            tips.SetToolTip(profilesLaunchButton, "Launch the game with the active profile, using your Launch settings");
             tips.SetToolTip(purgeButton, "Permanently remove hidden deleted-profile backups");
         }
 
