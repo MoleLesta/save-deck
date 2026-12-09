@@ -75,7 +75,8 @@ namespace SaveDeck
             Check(m.ActiveProfile() == "Alpha", "active profile read from junction = Alpha");
             List<ProfileInfo> list = m.ListProfiles();
             Check(list.Count == 2, "two profiles listed");
-            Check(list[0].Name == "Alpha" && list[0].IsActive, "active profile sorted first");
+            Check(list[0].Name == "Alpha" && list[1].Name == "Beta",
+                "profiles keep a stable name order (activation does not reorder the list)");
             Check(list[0].HasSaves && list[0].HasStorage, "profile contents detected");
 
             Console.WriteLine("Newest save reporting");
@@ -1104,14 +1105,19 @@ namespace SaveDeck
                   !Manager.IsValidProfileName("CON", out nameError),
                 "reserved/hidden/percent/device profile names are rejected");
 
+            BackupInfo migratedPoint = m.BackupProfile("Alpha", "manual", null);
+            string migratedContent = File.ReadAllText(
+                Path.Combine(migratedPoint.Dir, "saves", "slot1", "save.dat"));
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "changed-since-backup");
             BackupInfo wrongTitle = new BackupInfo();
-            wrongTitle.Dir = deletedPoint.Dir;
+            wrongTitle.Dir = migratedPoint.Dir;
             wrongTitle.Profile = "Alpha";
             wrongTitle.TitleId = "DEADBEEF";
-            bool titleRefused = false;
-            try { m.RestoreBackup("Alpha", wrongTitle, null); }
-            catch (InvalidOperationException) { titleRefused = true; }
-            Check(titleRefused, "restore refuses a snapshot taken for a different title id");
+            wrongTitle.Stamp = migratedPoint.Stamp;
+            RestoreResult migrated = m.RestoreBackup("Alpha", wrongTitle, null);
+            Check(migrated.TitleMigrated && migrated.FromTitleId == "DEADBEEF" &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == migratedContent,
+                "a snapshot taken under an old title id (runner key upgrade) restores into the current title");
 
             int alphaBackupCount = m.ListBackups("Alpha").Count;
             m.DuplicateProfile("Alpha", "AlphaCopy", null);
@@ -1186,6 +1192,66 @@ namespace SaveDeck
                   healedListing.Exists(delegate(BackupInfo b) { return b.Profile == "AlphaRenamed"; }),
                 "listing heals old-name mirror residue instead of showing a forked profile");
 
+            // --- Longevity: integrity manifest, legacy format, pre-update snapshot ---
+            BackupInfo integrityPoint = m.BackupProfile("Alpha", "manual", null);
+            string integritySave = Path.Combine(integrityPoint.Dir, "saves", "slot1", "save.dat");
+            string integrityOriginal = File.ReadAllText(integritySave);
+            Check(integrityPoint.FormatVersion == SaveBackups.CurrentFormat &&
+                  File.Exists(Path.Combine(integrityPoint.Dir, SaveBackups.ManifestName)) &&
+                  SaveBackups.VerifyIntegrity(integrityPoint.Dir),
+                "new backups carry a valid SHA-256 integrity manifest");
+            Write(integritySave, integrityOriginal + "-tampered");
+            string integrityError;
+            bool integrityOk = SaveBackups.VerifyIntegrity(integrityPoint.Dir, out integrityError);
+            bool corruptRefused = false;
+            try { m.RestoreBackup("Alpha", integrityPoint, null); }
+            catch (InvalidDataException) { corruptRefused = true; }
+            Check(!integrityOk && corruptRefused &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == integrityOriginal,
+                "a corrupted snapshot is refused before anything in the profile changes");
+            Write(integritySave, integrityOriginal);
+            Check(SaveBackups.VerifyIntegrity(integrityPoint.Dir),
+                "the repaired snapshot verifies again");
+
+            // Legacy format 1: strip the manifest and the format/app meta lines.
+            string metaPath = Path.Combine(integrityPoint.Dir, SaveBackups.MetaName);
+            List<string> keptLines = new List<string>();
+            foreach (string metaLine in File.ReadAllLines(metaPath))
+            {
+                if (metaLine.StartsWith("format=", StringComparison.OrdinalIgnoreCase) ||
+                    metaLine.StartsWith("app=", StringComparison.OrdinalIgnoreCase)) continue;
+                keptLines.Add(metaLine);
+            }
+            File.WriteAllLines(metaPath, keptLines.ToArray());
+            File.Delete(Path.Combine(integrityPoint.Dir, SaveBackups.ManifestName));
+            BackupInfo legacyInfo = SaveBackups.Read(integrityPoint.Dir);
+            RestoreResult legacyRestored = m.RestoreBackup("Alpha", legacyInfo, null);
+            Check(legacyInfo.FormatVersion == 1 && legacyRestored.Bytes > 0 &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == integrityOriginal,
+                "legacy format-1 snapshots (no manifest) still restore");
+            m.AutoBackup("Alpha", "auto sync", null);
+            BackupInfo upgraded = SaveBackups.Latest(cfg.BackupDir, "Alpha");
+            Check(upgraded != null && upgraded.IsLatest && upgraded.FormatVersion == SaveBackups.CurrentFormat &&
+                  SaveBackups.VerifyIntegrity(upgraded.Dir),
+                "auto-backup upgrades a legacy-format snapshot to the current format");
+
+            // Pre-update gate: a deliberately deleted backup stays deleted, changed
+            // saves are backed up, and a second run leaves everything untouched.
+            m.DeleteBackup(SaveBackups.Latest(cfg.BackupDir, "Alpha"));
+            m.SnapshotAllProfiles("before runner update", null);
+            Check(m.ListBackups("Alpha").TrueForAll(delegate(BackupInfo b) { return !b.IsLatest; }),
+                "pre-update snapshot does not resurrect a deliberately deleted backup");
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "pre-update-change");
+            m.SnapshotAllProfiles("before runner update", null);
+            BackupInfo preAfter = SaveBackups.Latest(cfg.BackupDir, "Alpha");
+            Check(preAfter != null && preAfter.IsLatest && preAfter.FormatVersion == SaveBackups.CurrentFormat &&
+                  File.ReadAllText(Path.Combine(preAfter.Dir, "saves", "slot1", "save.dat")) == "pre-update-change",
+                "pre-update snapshot backs up changed saves in the current format");
+            DateTime preCreated = preAfter.Created;
+            m.SnapshotAllProfiles("before runner update", null);
+            Check(SaveBackups.Latest(cfg.BackupDir, "Alpha").Created == preCreated,
+                "pre-update snapshot leaves an up-to-date snapshot untouched");
+
             string sharedDir = Path.Combine(profiles, "SharedAlias", id);
             Directory.CreateDirectory(sharedDir);
             Write(Path.Combine(sharedDir, "storage", "blob.dat"), "alias-storage");
@@ -1202,6 +1268,30 @@ namespace SaveDeck
             catch (InvalidOperationException) { switchRefused = true; }
             Check(switchRefused && m.ActiveProfile() != "SharedAlias",
                 "activating a shared alias is refused while the names share one folder");
+
+            Console.WriteLine("Title adoption (runner key upgrade)");
+            string runnerTitle = Path.Combine(root, "runner-title");
+            string oldTitle = "1111AAAA";
+            string newTitle = "2222BBBB";
+            Write(Path.Combine(runnerTitle, "profiles", "Solo", oldTitle, "saves", "slot1", "save.dat"), "solo-save");
+            Write(Path.Combine(runnerTitle, "profiles", "Solo", oldTitle, "settings.ini"), "solo-settings");
+            AppConfig cfgSolo = new AppConfig();
+            cfgSolo.RunnerDir = runnerTitle;
+            cfgSolo.TitleId = oldTitle;
+            Manager mSolo = new Manager(cfgSolo);
+            int adoptedCount = mSolo.AdoptTitleId(newTitle);
+            Check(adoptedCount == 1 && mSolo.TitleId == newTitle &&
+                  !Directory.Exists(Path.Combine(runnerTitle, "profiles", "Solo", oldTitle)) &&
+                  File.ReadAllText(Path.Combine(runnerTitle, "profiles", "Solo", newTitle, "saves", "slot1", "save.dat")) == "solo-save" &&
+                  File.Exists(Path.Combine(runnerTitle, "profiles", "Solo", newTitle, "settings.ini")),
+                "AdoptTitleId renames the old title folder in place with every file intact");
+            Check(mSolo.AdoptTitleId(newTitle) == 0, "AdoptTitleId is a no-op once adopted");
+            string runner3 = Path.Combine(root, "runner3");
+            Write(Path.Combine(runner3, "profiles", "A", oldTitle, "saves", "s.dat"), "a");
+            Write(Path.Combine(runner3, "profiles", "B", oldTitle, "saves", "s.dat"), "b");
+            Write(Path.Combine(runner3, "profiles", "C", newTitle, "saves", "s.dat"), "c");
+            Check(Manager.DetectTitleId(runner3, "") == oldTitle,
+                "title detection elects the majority title when old and new coexist");
 
             Console.WriteLine("Junction safety");
             string link = Path.Combine(root, "safety-link");

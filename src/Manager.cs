@@ -215,40 +215,116 @@ namespace SaveDeck
         {
             // Search the disk first: the configured value defaults to 7952987A, so trusting
             // it first would make profiles of any other title invisible on a fresh install.
-            string hit = FindTitleIdIn(Path.Combine(runner, "data"));
-            if (hit != null) return hit;
-            string profiles = Path.Combine(runner, "profiles");
+            // After a runner major upgrade ("key" change) several title folders can
+            // coexist for a while (old profile folders + the new data skeleton), so the
+            // winner is elected deterministically instead of depending on enumeration
+            // order: the title used by the most locations (data junction + each profile)
+            // wins; ties prefer the configured value, then the data folder's title,
+            // then the lowest name. Profile folders still under an old title resolve
+            // through ResolveTitleDir's fallback, and AdoptTitleId renames them in
+            // place when a new title is confirmed, so no saves are ever stranded.
+            Dictionary<string, int> counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            string dataHit = "";
             try
             {
+                dataHit = AddTitleCandidates(Path.Combine(runner, "data"), counts);
+                string profiles = Path.Combine(runner, "profiles");
+                if (Directory.Exists(profiles))
+                {
+                    foreach (string p in Directory.GetDirectories(profiles))
+                        AddTitleCandidates(p, counts);
+                }
+            }
+            catch { }
+
+            if (counts.Count == 0)
+            {
+                if (IsTitleId(configured)) return configured.ToUpperInvariant();
+                return "7952987A";
+            }
+
+            int best = 0;
+            foreach (KeyValuePair<string, int> e in counts)
+                if (e.Value > best) best = e.Value;
+
+            string configuredUp = IsTitleId(configured) ? configured.ToUpperInvariant() : "";
+            int configuredVotes;
+            if (configuredUp.Length > 0 && counts.TryGetValue(configuredUp, out configuredVotes) &&
+                configuredVotes == best) return configuredUp;
+            int dataVotes;
+            if (dataHit.Length > 0 && counts.TryGetValue(dataHit, out dataVotes) && dataVotes == best)
+                return dataHit;
+
+            string pick = null;
+            foreach (KeyValuePair<string, int> e in counts)
+            {
+                if (e.Value != best) continue;
+                if (pick == null || string.Compare(e.Key, pick, StringComparison.OrdinalIgnoreCase) < 0)
+                    pick = e.Key;
+            }
+            return pick;
+        }
+
+        /// <summary>Counts the distinct title folders directly inside one location; returns the first.</summary>
+        private static string AddTitleCandidates(string dir, Dictionary<string, int> counts)
+        {
+            string first = "";
+            try
+            {
+                if (!Directory.Exists(dir)) return first;
+                foreach (string sub in Directory.GetDirectories(dir))
+                {
+                    string n = Path.GetFileName(sub);
+                    if (!IsTitleId(n)) continue;
+                    if (!Directory.Exists(Path.Combine(sub, "saves")) &&
+                        !Directory.Exists(Path.Combine(sub, "storage"))) continue;
+                    string up = n.ToUpperInvariant();
+                    int votes;
+                    counts[up] = counts.TryGetValue(up, out votes) ? votes + 1 : 1;
+                    if (first.Length == 0) first = up;
+                }
+            }
+            catch { }
+            return first;
+        }
+
+        /// <summary>
+        /// Adopts a newly confirmed title id (for example revealed by a runner major
+        /// update): every profile's old title folder is renamed in place to the new
+        /// name — a pure folder rename, all files (saves, storage, settings.ini)
+        /// carried over untouched — and the configured title switches. Profiles that
+        /// already have a folder under the new name, and linked (junction) title
+        /// folders, are left exactly as they are. Backups need no migration: they are
+        /// keyed by profile name and store title-relative saves/storage folders.
+        /// Returns how many profile folders were renamed.
+        /// </summary>
+        public int AdoptTitleId(string newTitleId)
+        {
+            if (!IsTitleId(newTitleId)) return 0;
+            string target = newTitleId.ToUpperInvariant();
+            string current = TitleId;
+            if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase)) return 0;
+
+            int migrated = 0;
+            try
+            {
+                string profiles = ProfilesDir;
                 if (Directory.Exists(profiles))
                 {
                     foreach (string p in Directory.GetDirectories(profiles))
                     {
-                        hit = FindTitleIdIn(p);
-                        if (hit != null) return hit;
+                        string oldDir = Path.Combine(p, current);
+                        string newDir = Path.Combine(p, target);
+                        if (!Directory.Exists(oldDir) || Directory.Exists(newDir)) continue;
+                        if (Junction.IsJunction(oldDir)) continue; // never move a link
+                        Directory.Move(oldDir, newDir);
+                        migrated++;
                     }
                 }
             }
             catch { }
-            if (IsTitleId(configured)) return configured.ToUpperInvariant();
-            return "7952987A";
-        }
-
-        private static string FindTitleIdIn(string dir)
-        {
-            try
-            {
-                if (!Directory.Exists(dir)) return null;
-                foreach (string sub in Directory.GetDirectories(dir))
-                {
-                    string n = Path.GetFileName(sub);
-                    if (IsTitleId(n) &&
-                        (Directory.Exists(Path.Combine(sub, "saves")) || Directory.Exists(Path.Combine(sub, "storage"))))
-                        return n.ToUpperInvariant();
-                }
-            }
-            catch { }
-            return null;
+            Config.TitleId = target;
+            return migrated;
         }
 
         /// <summary>
@@ -702,7 +778,12 @@ namespace SaveDeck
                 return attempt;
             }
             BackupInfo latest = SaveBackups.Latest(BackupRoot, name);
-            if (latest != null && latest.Complete && latest.Stamp.Length > 0 && latest.Stamp == stamp)
+            // An unchanged save normally skips the copy — except when the stored
+            // snapshot is still legacy format 1: refreshing it once upgrades years
+            // of stored backups to the integrity-manifest format without waiting
+            // for the next gameplay change.
+            if (latest != null && latest.Complete && latest.Stamp.Length > 0 && latest.Stamp == stamp &&
+                latest.FormatVersion >= SaveBackups.CurrentFormat)
             {
                 attempt.Skipped = true;
                 return attempt;
@@ -722,8 +803,63 @@ namespace SaveDeck
                     SaveBackups.Fingerprint(pi.TitleDir))) return false;
             BackupInfo latest = SaveBackups.Latest(BackupRoot, name);
             if (latest == null || latest.Stamp.Length == 0) return true;
+            if (latest.FormatVersion < SaveBackups.CurrentFormat) return true; // upgrade pass
             return !string.Equals(latest.Stamp, SaveBackups.Fingerprint(pi.TitleDir),
                 StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Pre-upgrade protection: makes sure every profile that has saves holds a
+        /// current-format "latest" snapshot before the runner is swapped. Profiles
+        /// whose backup was deliberately deleted (tombstone) stay deleted, and an
+        /// unchanged current-format snapshot is left as is. Any failure throws, so
+        /// the caller can cancel the runner update before a single runner file has
+        /// changed. Returns a short summary for the status line.
+        /// </summary>
+        public string SnapshotAllProfiles(string kind, Action<string> progress)
+        {
+            int made = 0, upToDate = 0, skipped = 0;
+            List<string> problems = new List<string>();
+            foreach (ProfileInfo pi in ListProfiles())
+            {
+                if (pi == null || !pi.SavesHaveFiles || pi.SavesBroken) continue;
+                try
+                {
+                    string stamp = SaveBackups.Fingerprint(pi.TitleDir);
+                    if (!string.IsNullOrEmpty(stamp) &&
+                        SaveBackups.IsDeletedSuppressed(BackupRoot, pi.Name, stamp))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    BackupInfo latest = SaveBackups.Latest(BackupRoot, pi.Name);
+                    if (latest != null && latest.Complete && latest.Stamp.Length > 0 &&
+                        string.Equals(latest.Stamp, stamp, StringComparison.Ordinal) &&
+                        latest.FormatVersion >= SaveBackups.CurrentFormat)
+                    {
+                        upToDate++;
+                        continue;
+                    }
+                    if (progress != null)
+                        progress("Backing up \"" + pi.Name + "\" before the runner update...");
+                    BackupProfile(pi.Name, kind, progress);
+                    made++;
+                }
+                catch (Exception ex)
+                {
+                    problems.Add("\"" + pi.Name + "\": " + ex.Message);
+                }
+            }
+            if (problems.Count > 0)
+            {
+                throw new IOException(
+                    "A profile could not be backed up, so the runner update was cancelled " +
+                    "before anything changed:\n\n" + string.Join("\n", problems.ToArray()) +
+                    "\n\nFix the backup problem (or close the game), then try the update again.");
+            }
+            return made + (made == 1 ? " profile backed up" : " profiles backed up") +
+                   ", " + upToDate + " already up to date" +
+                   (skipped > 0 ? ", " + skipped + " deliberately deleted (left deleted)" : "") + ".";
         }
 
         public List<BackupInfo> ListBackups(string name)
@@ -766,11 +902,24 @@ namespace SaveDeck
                 throw new InvalidOperationException("That folder is not one of this profile's managed backups.");
             if (string.IsNullOrEmpty(Config.RunnerDir))
                 throw new InvalidOperationException("Choose a valid Runner folder before restoring a backup.");
-            if (!string.IsNullOrEmpty(backup.TitleId) &&
-                !string.Equals(backup.TitleId, TitleId, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException(
-                    "That backup was taken for title \"" + backup.TitleId + "\", not \"" + TitleId + "\". " +
-                    "Refusing to restore it into the wrong title folder.");
+            // Integrity first, before any safety snapshot or profile change: a damaged
+            // long-stored backup must fail loudly with everything untouched.
+            string integrityError;
+            if (!SaveBackups.VerifyIntegrity(backup.Dir, out integrityError))
+                throw new InvalidDataException(
+                    "This backup failed its integrity check: " + integrityError + ".\n\n" +
+                    "Nothing was changed. The backup copy is damaged or incomplete - " +
+                    "restore an older snapshot, or re-create this backup from the profile.");
+            // A snapshot taken under a previous title id (runner major/"key" upgrade)
+            // stays restorable: saves/storage are stored title-relative inside the
+            // snapshot, so they land intact in the current title folder. Only the
+            // profile identity must match (enforced below) — never refuse by title.
+            bool titleMigrated = !string.IsNullOrEmpty(backup.TitleId) &&
+                !string.Equals(backup.TitleId, TitleId, StringComparison.OrdinalIgnoreCase);
+            if (titleMigrated && progress != null)
+                progress("Note: this backup was taken under title \"" + backup.TitleId +
+                         "\"; restoring into the current title \"" + TitleId +
+                         "\". The save content is unchanged by the title rename.");
 
             string owner = string.IsNullOrEmpty(backup.Profile)
                 ? Path.GetFileName(Path.GetDirectoryName(backup.Dir.TrimEnd('\\')))
@@ -847,6 +996,8 @@ namespace SaveDeck
             }
 
             RestoreResult result = SaveBackups.Restore(backup, pi.TitleDir, progress);
+            result.TitleMigrated = titleMigrated;
+            result.FromTitleId = titleMigrated ? backup.TitleId : "";
             SaveBackups.ApplyRetention(BackupRoot, name, NormalizeBackupKeep(Config.BackupKeep));
             return result;
         }
@@ -872,11 +1023,8 @@ namespace SaveDeck
                 throw new InvalidOperationException("Choose a cloud backup to restore.");
             if (string.IsNullOrEmpty(Config.RunnerDir))
                 throw new InvalidOperationException("Choose a valid Runner folder before restoring a backup.");
-            if (!string.IsNullOrEmpty(cloud.TitleId) &&
-                !string.Equals(cloud.TitleId, TitleId, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException(
-                    "That cloud backup was taken for title \"" + cloud.TitleId + "\", not \"" + TitleId + "\". " +
-                    "Refusing to restore it into the wrong title folder.");
+            // Title-id note/refusal intentionally omitted here: RestoreBackup applies
+            // the same cross-title migration path (and integrity gate) after import.
 
             string owner = !string.IsNullOrEmpty(cloud.Profile) ? cloud.Profile
                 : (!string.IsNullOrEmpty(cloud.CloudDir)
@@ -1032,9 +1180,12 @@ namespace SaveDeck
 
             MarkSharedProfiles(list);
 
+            // Stable alphabetical order (internal "_" profiles last). The active
+            // profile must NOT jump to the top on activation: a row that moves when
+            // clicked looks like the list changed under the user's cursor. Position
+            // in this list never depends on which profile is active.
             list.Sort(delegate(ProfileInfo a, ProfileInfo b)
             {
-                if (a.IsActive != b.IsActive) return a.IsActive ? -1 : 1;
                 if (a.IsBackup != b.IsBackup) return a.IsBackup ? 1 : -1;
                 return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
             });

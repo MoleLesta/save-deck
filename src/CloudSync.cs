@@ -1158,6 +1158,13 @@ namespace SaveDeck
                 if (!string.IsNullOrEmpty(cloud.Stamp) && !string.IsNullOrEmpty(imported.Stamp) &&
                     !string.Equals(cloud.Stamp, imported.Stamp, StringComparison.Ordinal))
                     throw new CloudException("The downloaded backup does not match the cloud listing. Nothing was restored.");
+                // Integrity gate before the downloaded copy may replace the local one:
+                // a damaged cloud copy (partial sync, bit-rot) must never overwrite a
+                // good local snapshot, let alone reach the profile.
+                string integrityError;
+                if (!SaveBackups.VerifyIntegrity(partial, out integrityError))
+                    throw new CloudException("The downloaded backup failed its integrity check: " +
+                        integrityError + ". Nothing was restored and your local backup was kept.");
 
                 // Verified: a rolling snapshot replaces the previous copy in place.
                 if (Directory.Exists(final)) FileUtil.DeleteTreeSafe(final);

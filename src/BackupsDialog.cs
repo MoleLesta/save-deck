@@ -1796,14 +1796,19 @@ namespace SaveDeck
             }
 
             bool settingsBack = result != null && result.SettingsRestored;
+            bool titleBack = result != null && result.TitleMigrated;
             SetStatus("Restored " + FileUtil.FormatBytes(result == null ? 0 : result.Bytes) +
-                " from " + backup.CreatedText + (settingsBack ? " (settings.ini restored too)." : "."), Theme.Green);
+                " from " + backup.CreatedText + (settingsBack ? " (settings.ini restored too)" : "") +
+                (titleBack ? " (taken under title " + result.FromTitleId + ", restored into the current title)." : "."),
+                Theme.Green);
             if (afterChange != null) afterChange();
             MessageBox.Show(this,
                 "Restored \"" + profileName + "\" from " + backup.CreatedText + ".\n\n" +
                 FileUtil.FormatBytes(result == null ? 0 : result.Bytes) + " copied. " +
                 (fromCloud ? "It was downloaded from Google Drive first. " : "") +
                 "The previous saves were kept as a new safety snapshot." +
+                (titleBack ? "\nThis backup was taken under title \"" + result.FromTitleId +
+                    "\" (an older runner version); it was restored into the current title folder - the save content itself is unchanged by a title rename." : "") +
                 (settingsBack ? "\nThe profile's preserved settings.ini was restored with it." : ""),
                 "Restore save backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

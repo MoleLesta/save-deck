@@ -23,6 +23,10 @@ namespace SaveDeck
         public bool Complete;
         /// <summary>The snapshot also preserved the profile's settings.ini (whole-profile treatment).</summary>
         public bool HasSettings;
+        /// <summary>Snapshot format version from backup.ini (1 = legacy, no manifest).</summary>
+        public int FormatVersion = 1;
+        /// <summary>SaveDeck version that wrote this snapshot, when recorded.</summary>
+        public string AppVersion = "";
         /// <summary>True when this snapshot exists only in the cloud, not in the local managed root.</summary>
         public bool CloudOnly;
         /// <summary>Local Google Drive-folder mirror path of the snapshot (folder mode only).</summary>
@@ -92,6 +96,12 @@ namespace SaveDeck
         public string BackupPath = "";
         /// <summary>True when the target had no settings.ini and the preserved snapshot copy was applied.</summary>
         public bool SettingsRestored;
+        /// <summary>True when the snapshot was taken under a different title id (runner key
+        /// upgrade) and was restored into the current title folder. The snapshot layout
+        /// (saves/storage relative folders) is title-relative, so content stays intact.</summary>
+        public bool TitleMigrated;
+        /// <summary>The title id the snapshot was originally taken under, when migrated.</summary>
+        public string FromTitleId = "";
     }
 
     public sealed class BackupAttempt
@@ -113,6 +123,13 @@ namespace SaveDeck
         public const string LegacyFolderName = "CNF Save Backups";
         public const string SnapshotsName = "snapshots";
         public const string MetaName = "backup.ini";
+        /// <summary>Per-file SHA-256 manifest written inside every format-2 snapshot.</summary>
+        public const string ManifestName = "manifest.sha256";
+        /// <summary>Current snapshot format: versioned metadata + SHA-256 manifest.
+        /// Format 1 (legacy) is still readable and restorable; new backups write format 2,
+        /// and an unchanged legacy snapshot is refreshed to format 2 by the next backup
+        /// so long-stored snapshots gain integrity protection instead of staying fragile.</summary>
+        public const int CurrentFormat = 2;
         /// <summary>The one rolling snapshot per profile, updated in place by every backup.
         /// Having a single snapshot keeps storage (local and cloud) from piling up.</summary>
         public const string LatestName = "latest";
@@ -435,8 +452,14 @@ namespace SaveDeck
                 info.Stamp = stamp;
                 info.HasSettings = hasSettings;
                 info.Complete = true;
+                info.FormatVersion = CurrentFormat;
+                info.AppVersion = AppPaths.AppVersion;
 
                 WriteMeta(partial, info);
+                // Integrity manifest over the copies as written (not the sources):
+                // a snapshot corrupted in storage, by a partial cloud sync or by a
+                // future tool is detected at restore time, before anything is touched.
+                WriteManifest(partial);
 
                 // Swap the completed copy in over the previous rolling snapshot. The old
                 // copy is held at .__old until the new one is in place, so a crash or a
@@ -607,7 +630,139 @@ namespace SaveDeck
             sb.AppendLine("files=" + info.Files.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("stamp=" + info.Stamp);
             sb.AppendLine("settings=" + (info.HasSettings ? "1" : "0"));
+            sb.AppendLine("format=" + (info.FormatVersion > 0 ? info.FormatVersion : CurrentFormat));
+            sb.AppendLine("app=" + (info.AppVersion ?? ""));
             File.WriteAllText(Path.Combine(dir, MetaName), sb.ToString(), Encoding.UTF8);
+        }
+
+        // ---- Integrity manifest (format 2) ----
+        // One "SHA256  <relative path>" line per file under saves/, storage/ and the
+        // preserved settings.ini. Restore verifies the whole snapshot against it
+        // before touching the profile, so a snapshot damaged by bit-rot, a partial
+        // cloud/external copy or an interrupted sync can never half-restore over
+        // good saves. Legacy format-1 snapshots have no manifest and verify as-is;
+        // the structural checks in Restore still apply to them.
+
+        private static List<string> SnapshotDataFiles(string dir)
+        {
+            List<string> files = new List<string>();
+            foreach (string sub in new string[] { "saves", "storage" })
+            {
+                string root = Path.Combine(dir, sub);
+                if (!Directory.Exists(root)) continue;
+                foreach (string f in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
+                    files.Add(f);
+            }
+            string settings = Path.Combine(dir, "settings.ini");
+            if (File.Exists(settings)) files.Add(settings);
+            files.Sort(StringComparer.OrdinalIgnoreCase);
+            return files;
+        }
+
+        private static string ManifestRel(string dir, string file)
+        {
+            string root = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+            string full = Path.GetFullPath(file);
+            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return null;
+            return full.Substring(root.Length).Replace('\\', '/');
+        }
+
+        private static void WriteManifest(string dir)
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                foreach (string file in SnapshotDataFiles(dir))
+                {
+                    string rel = ManifestRel(dir, file);
+                    if (rel == null) continue;
+                    string hash = FileUtil.Sha256(file);
+                    if (hash.Length == 0) continue;
+                    sb.AppendLine(hash + "  " + rel);
+                }
+                File.WriteAllText(Path.Combine(dir, ManifestName), sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Verifies a snapshot folder against its SHA-256 manifest. Returns true for
+        /// legacy snapshots without a manifest. On failure <paramref name="error"/>
+        /// describes the first problem (missing, corrupted or unexpected file).
+        /// </summary>
+        public static bool VerifyIntegrity(string dir, out string error)
+        {
+            error = "";
+            try
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                {
+                    error = "the backup folder is missing";
+                    return false;
+                }
+                string manifest = Path.Combine(dir, ManifestName);
+                if (!File.Exists(manifest)) return true; // legacy format 1
+
+                Dictionary<string, string> expected =
+                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string raw in File.ReadAllLines(manifest))
+                {
+                    string line = (raw ?? "").Trim().TrimStart('\uFEFF');
+                    if (line.Length == 0) continue;
+                    int sep = line.IndexOf("  ", StringComparison.Ordinal);
+                    if (sep <= 0) continue;
+                    expected[line.Substring(sep + 2).Trim().Replace('\\', '/')] =
+                        line.Substring(0, sep).Trim();
+                }
+                if (expected.Count == 0)
+                {
+                    error = "its integrity manifest is empty";
+                    return false;
+                }
+
+                HashSet<string> actual = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string file in SnapshotDataFiles(dir))
+                {
+                    string rel = ManifestRel(dir, file);
+                    if (rel != null) actual.Add(rel);
+                }
+
+                foreach (KeyValuePair<string, string> entry in expected)
+                {
+                    if (!actual.Contains(entry.Key))
+                    {
+                        error = "a file is missing from the backup (" + entry.Key + ")";
+                        return false;
+                    }
+                    string disk = Path.Combine(dir, entry.Key.Replace('/', '\\'));
+                    string hash = FileUtil.Sha256(disk);
+                    if (hash.Length == 0 || !string.Equals(hash, entry.Value, StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = "a file in the backup is corrupted (" + entry.Key + ")";
+                        return false;
+                    }
+                }
+                foreach (string rel in actual)
+                {
+                    if (!expected.ContainsKey(rel))
+                    {
+                        error = "the backup contains a file that is not in its manifest (" + rel + ")";
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "the backup could not be checked (" + ex.Message + ")";
+                return false;
+            }
+        }
+
+        public static bool VerifyIntegrity(string dir)
+        {
+            string error;
+            return VerifyIntegrity(dir, out error);
         }
 
         public static BackupInfo Read(string dir)
@@ -647,6 +802,13 @@ namespace SaveDeck
                     else if (key == "kind") info.Kind = value;
                     else if (key == "stamp") info.Stamp = value;
                     else if (key == "settings") info.HasSettings = (value == "1");
+                    else if (key == "format")
+                    {
+                        int fmt;
+                        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out fmt) &&
+                            fmt > 0) info.FormatVersion = fmt;
+                    }
+                    else if (key == "app") info.AppVersion = value;
                     else if (key == "bytes")
                     {
                         long bytes;
@@ -1028,6 +1190,17 @@ namespace SaveDeck
                 throw new InvalidDataException("This backup has no saves or storage folder.");
             if (hasSaves && !FileUtil.ContainsFile(snapSaves))
                 throw new InvalidDataException("This backup's saves folder is empty.");
+
+            // Integrity gate: a format-2 snapshot must match its SHA-256 manifest
+            // exactly before anything in the profile is touched, so long-stored or
+            // partially-synced backups can never overwrite good saves with damaged
+            // content. Legacy snapshots without a manifest keep the checks above.
+            string integrityError;
+            if (!VerifyIntegrity(info.Dir, out integrityError))
+                throw new InvalidDataException(
+                    "This backup failed its integrity check: " + integrityError + ".\n\n" +
+                    "Nothing was changed. The backup copy is damaged or incomplete - " +
+                    "restore an older snapshot, or re-create this backup from the profile.");
 
             if (string.IsNullOrEmpty(targetTitleDir))
                 throw new InvalidOperationException("The target profile folder is missing.");

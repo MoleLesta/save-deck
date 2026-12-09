@@ -387,16 +387,25 @@ namespace SaveDeck
                 "Package: " + asset.Name + " - " + asset.DisplaySize + "\n" +
                 (runnerUpdate.PackageNote.Length > 0 ? runnerUpdate.PackageNote + "\n" : "") +
                 "\nProfiles, saves, the data junction, cache, mods, options.ini and game-dir.txt " +
-                "stay untouched. A backup of the old runner files is kept.\n\nContinue?";
+                "stay untouched. Every profile is backed up first (if that fails, the update " +
+                "is cancelled before anything changes), and a backup of the old runner files " +
+                "is kept.\n\nContinue?";
 
             if (MessageBox.Show(this, text, "Update runner",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
             Exception failure;
+            string snapshotNote = "";
             RunnerInstallResult result = ProgressDialog.Run<RunnerInstallResult>(this,
                 "Updating runner",
                 delegate(Action<string> report)
                 {
+                    // Longevity gate: a verified snapshot of every profile exists before
+                    // the runner files move. A failure here aborts the update with the
+                    // runner completely untouched.
+                    report("Backing up all profiles before the runner update...");
+                    snapshotNote = manager.SnapshotAllProfiles("before runner update", report);
+                    report("Profile backups ready: " + snapshotNote);
                     return RunnerInstaller.Install(manager.RunnerDir, runnerInfo, runnerUpdate, report);
                 }, out failure);
 
@@ -422,11 +431,28 @@ namespace SaveDeck
             }
 
             string installed = result.NewVersion.Length > 0 ? "v" + result.NewVersion : newVersion;
+            // Major runner upgrade with a new title ("key") folder: rename each
+            // profile's old title folder in place (files untouched) so the new runner
+            // finds the same saves under the new name. Backups need no migration.
+            string titleNote = "";
+            if (result.NewTitleId.Length > 0 &&
+                !string.Equals(result.NewTitleId, manager.TitleId, StringComparison.OrdinalIgnoreCase))
+            {
+                string wasTitle = manager.TitleId;
+                int migrated = manager.AdoptTitleId(result.NewTitleId);
+                try { config.Save(AppPaths.ConfigFile); } catch { }
+                titleNote = "\n\nThis runner uses a new title folder (" + wasTitle + " -> " +
+                    result.NewTitleId + "). " + migrated +
+                    (migrated == 1 ? " profile's save folder was renamed in place" : " profiles' save folders were renamed in place") +
+                    " - the files inside did not change, and existing backups remain restorable.";
+            }
             RefreshRunnerInfo();
             SetStatus("Runner updated to " + installed + ". First launch may recompile shaders.", Theme.Green, false);
             MessageBox.Show(this,
                 "Runner updated to " + installed + ".\n\nProfiles and saves were not touched." +
+                (snapshotNote.Length > 0 ? "\nBefore the update: " + snapshotNote : "") +
                 (result.BackupPath.Length > 0 ? "\nBackup of the old runner: " + result.BackupPath : "") +
+                titleNote +
                 "\n\nThe first launch after a shader-heavy update may take several minutes.",
                 "Runner updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
             CheckRunnerUpdates(false);

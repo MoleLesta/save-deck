@@ -18,6 +18,12 @@ namespace SaveDeck
         public string PackageName = "";
         public string BackupPath = "";
         public long DownloadedBytes;
+        /// <summary>Title id found under the installed runner's data folder before the swap ("" if none).</summary>
+        public string OldTitleId = "";
+        /// <summary>Title id found under the update package's data folder ("" if none).
+        /// When it differs from the old one, the runner had a major "key" change and the
+        /// caller migrates profile title folders (pure renames) to the new name.</summary>
+        public string NewTitleId = "";
     }
 
     public sealed class RunnerInstallException : Exception
@@ -138,6 +144,8 @@ namespace SaveDeck
                     (packagedVersion.Length == 0 ? "no version" : "v" + packagedVersion) +
                     ", expected v" + expectedVersion + ".", null, false);
 
+            string oldTitleId = DetectDataTitleId(runnerDir);
+            string newTitleId = DetectDataTitleId(packageRoot);
             string expectedExeSha = RunnerUpdates.ReadExeSha(packageRoot);
             string token = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" +
                            Guid.NewGuid().ToString("N").Substring(0, 6);
@@ -201,6 +209,8 @@ namespace SaveDeck
                 result.NewVersion = after.Version;
                 result.BackupPath = SaveBackup(runnerDir, oldBin, oldFiles, oldVersion, token,
                     backupBase, report);
+                result.OldTitleId = oldTitleId;
+                result.NewTitleId = newTitleId;
                 return result;
             }
             catch (Exception ex)
@@ -243,6 +253,24 @@ namespace SaveDeck
             {
                 TryDeleteDir(oldFiles);
             }
+        }
+
+        /// <summary>First title-id folder directly under a root's data folder, or "".
+        /// Read-only: used to notice a runner major upgrade's title ("key") change.</summary>
+        private static string DetectDataTitleId(string rootDir)
+        {
+            try
+            {
+                string data = Path.Combine(rootDir, "data");
+                if (!Directory.Exists(data)) return "";
+                foreach (string sub in Directory.GetDirectories(data))
+                {
+                    string n = Path.GetFileName(sub);
+                    if (Manager.IsTitleId(n)) return n.ToUpperInvariant();
+                }
+            }
+            catch { }
+            return "";
         }
 
         /// <summary>Names of interrupted-update temp folders (.cnf-old-*/.cnf-staging-*) in a runner folder.</summary>
