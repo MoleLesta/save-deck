@@ -26,6 +26,9 @@ namespace SaveDeck
         private ModernButton backupButton;
         private ModernButton restoreButton;
         private ModernButton deleteButton;
+        private Label cloudStatusLabel;
+        private ModernButton cloudSignButton;
+        private ModernButton cloudUploadButton;
         private bool loading;
 
         public BackupsDialog(IWin32Window owner, Manager manager, AppConfig config,
@@ -52,6 +55,7 @@ namespace SaveDeck
             BuildUi();
             LoadProfileChoices();
             SyncOptions();
+            RefreshCloudUi();
             RefreshList();
             RefreshButtons();
         }
@@ -104,6 +108,19 @@ namespace SaveDeck
             autoToggle.CheckedChanged += delegate { SaveOptions(); };
             Controls.Add(autoToggle);
 
+            cloudSignButton = MakeButton("Sign in to Google", ButtonKind.Secondary, Theme.Cyan, 270, 124, 180);
+            cloudUploadButton = MakeButton("Upload backups", ButtonKind.Ghost, Theme.Muted, 458, 124, 160);
+            cloudSignButton.Click += delegate { CloudSignInOut(); };
+            cloudUploadButton.Click += delegate { CloudUploadAll(); };
+
+            cloudStatusLabel = new Label();
+            cloudStatusLabel.Font = Theme.Small;
+            cloudStatusLabel.ForeColor = Theme.Faint;
+            cloudStatusLabel.BackColor = Color.Transparent;
+            cloudStatusLabel.AutoEllipsis = true;
+            cloudStatusLabel.SetBounds(24, 164, ClientSize.Width - 48, 18);
+            Controls.Add(cloudStatusLabel);
+
             countLabel = new Label();
             countLabel.Text = "0 backups";
             countLabel.Font = Theme.Small;
@@ -114,7 +131,7 @@ namespace SaveDeck
             Controls.Add(countLabel);
 
             list = new BackupListView();
-            list.SetBounds(24, 168, ClientSize.Width - 48, 306);
+            list.SetBounds(24, 186, ClientSize.Width - 48, 288);
             list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             list.Columns.Add("When", 190);
             list.Columns.Add("Size", 100);
@@ -278,6 +295,94 @@ namespace SaveDeck
                 config.BackupsEnabled ? Theme.Green : Theme.Amber);
         }
 
+        private void RefreshCloudUi()
+        {
+            bool signed = CloudSync.IsSignedIn(config);
+            if (cloudSignButton != null)
+                cloudSignButton.Text = signed ? "Sign out" : "Sign in to Google";
+            if (cloudStatusLabel != null)
+            {
+                cloudStatusLabel.Text = signed
+                    ? "Google Drive: " + (string.IsNullOrEmpty(config.CloudEmail) ? "signed in" : config.CloudEmail) +
+                      " - new backups upload automatically."
+                    : "Google Drive: not signed in. Local backups still work as before.";
+                cloudStatusLabel.ForeColor = signed ? Theme.Muted : Theme.Faint;
+            }
+            if (cloudUploadButton != null) cloudUploadButton.Enabled = signed;
+        }
+
+        private void CloudSignInOut()
+        {
+            if (ProcessUtil.GameIsRunning())
+            {
+                MessageBox.Show(this, "Close the game before changing cloud sign-in.", "Save backups",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (CloudSync.IsSignedIn(config))
+            {
+                config.CloudEnabled = false;
+                config.CloudRefreshToken = "";
+                config.CloudEmail = "";
+                config.CloudFolderId = "";
+                config.Save(AppPaths.ConfigFile);
+                RefreshCloudUi();
+                RefreshButtons();
+                SetStatus("Signed out of Google Drive. Local backups are unchanged.", Theme.Cyan);
+                return;
+            }
+            if (string.IsNullOrEmpty(config.CloudClientId))
+            {
+                string id = PromptDialog.Ask(this, "Google client ID",
+                    "Paste your OAuth client ID (Google Cloud Console > Credentials):", config.CloudClientId);
+                if (id == null || id.Trim().Length == 0) return;
+                config.CloudClientId = id.Trim();
+            }
+            if (string.IsNullOrEmpty(config.CloudClientSecret))
+            {
+                string secret = PromptDialog.Ask(this, "Google client secret",
+                    "Paste your OAuth client secret:", "");
+                if (secret == null || secret.Trim().Length == 0) return;
+                config.CloudClientSecret = secret.Trim();
+            }
+            config.Save(AppPaths.ConfigFile);
+
+            SetStatus("Waiting for Google sign-in in your browser...", Theme.Cyan);
+            Exception error;
+            string email = ProgressDialog.Run<string>(this, "Signing in to Google Drive",
+                delegate(Action<string> report) { return CloudSync.SignIn(config, report); }, out error);
+            if (error != null)
+            {
+                SetStatus("Google sign-in failed: " + error.Message, Theme.Red);
+                ShowError("Google sign-in failed", error);
+                RefreshCloudUi();
+                return;
+            }
+            RefreshCloudUi();
+            RefreshButtons();
+            SetStatus("Signed in to Google Drive" + (string.IsNullOrEmpty(email) ? "" : " as " + email) +
+                      ". New backups will upload automatically.", Theme.Green);
+        }
+
+        private void CloudUploadAll()
+        {
+            if (!CloudSync.IsSignedIn(config)) return;
+            SetStatus("Uploading backups to Google Drive...", Theme.Cyan);
+            Exception error;
+            int uploaded = ProgressDialog.Run<int>(this, "Uploading backups",
+                delegate(Action<string> report) { return CloudSync.UploadAll(config, manager.BackupRoot, report); }, out error);
+            if (error != null)
+            {
+                SetStatus("Upload failed: " + error.Message, Theme.Red);
+                ShowError("Upload failed", error);
+                return;
+            }
+            config.Save(AppPaths.ConfigFile);
+            RefreshCloudUi();
+            SetStatus(uploaded == 0 ? "All backups are already uploaded."
+                                     : "Uploaded " + uploaded + " file(s) to Google Drive.", Theme.Green);
+        }
+
         private void RefreshList()
         {
             string keepName = null;
@@ -343,6 +448,8 @@ namespace SaveDeck
             restoreButton.Enabled = has;
             deleteButton.Enabled = has;
             autoToggle.Enabled = !running;
+            if (cloudSignButton != null) cloudSignButton.Enabled = !running;
+            if (cloudUploadButton != null) cloudUploadButton.Enabled = CloudSync.IsSignedIn(config) && !running;
             if (running && statusLabel != null)
                 SetStatus("Close the game before backing up or restoring saves.", Theme.Amber);
             else if (!exists && !string.IsNullOrEmpty(profileName) && statusLabel != null)

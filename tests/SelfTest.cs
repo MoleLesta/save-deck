@@ -740,6 +740,23 @@ namespace SaveDeck
                   !Directory.Exists(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta")),
                 "deleting the last backup removes the profile entry folder");
 
+            AppConfig cloudCfg = new AppConfig();
+            Check(!cloudCfg.CloudEnabled && !CloudSync.IsSignedIn(cloudCfg),
+                "cloud sync is off and signed out by default");
+            string authUrl = CloudSync.BuildAuthUrl("client123", "http://127.0.0.1:53682/", "state42");
+            Check(authUrl.IndexOf("drive.file") >= 0 && authUrl.IndexOf("state=state42") >= 0 &&
+                  authUrl.IndexOf("access_type=offline") >= 0,
+                "sign-in URL requests offline drive.file access");
+            Check(CloudSync.EscapeDriveQuery("a'b\\c") == "a\\'b\\\\c",
+                "drive query escaping handles quotes and backslashes");
+            Check(CloudSync.JsonString("{\"access_token\":\"abc-123\",\"email\":\"a@b.com\"}", "email") == "a@b.com" &&
+                  CloudSync.JsonLong("{\"expires_in\":3600}", "expires_in") == 3600,
+                "token response fields parse correctly");
+            bool uploadRefused = false;
+            try { CloudSync.UploadAll(cloudCfg, cfg.BackupDir, null); }
+            catch (CloudException) { uploadRefused = true; }
+            Check(uploadRefused, "upload refuses to run while signed out");
+
             Console.WriteLine("Profile separation (no shared aliases)");
             string nameError;
             Check(!Manager.IsValidProfileName(".hidden", out nameError) &&

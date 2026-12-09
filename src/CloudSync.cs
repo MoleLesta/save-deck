@@ -1,0 +1,486 @@
+// SaveDeck - optional Google Drive mirror of local backups.
+// Sign-in uses the OAuth loopback flow with the user's own Google Cloud client
+// (ID + secret configured in the app). Scope is drive.file only: the app can
+// access just the folder/files it creates ("SaveDeck Backups" in Drive root).
+// No third-party SDK is used; requests go through HttpWebRequest directly.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+namespace SaveDeck
+{
+    public sealed class CloudException : Exception
+    {
+        public CloudException(string message) : base(message) { }
+    }
+
+    public static class CloudSync
+    {
+        public const string Scope = "https://www.googleapis.com/auth/drive.file";
+        public const string RootFolderName = "SaveDeck Backups";
+
+        private static readonly object tokenLock = new object();
+        private static string accessToken = "";
+        private static DateTime accessExpiry = DateTime.MinValue;
+        private static int uploadQueued = 0;
+
+        public static bool IsSignedIn(AppConfig cfg)
+        {
+            return cfg != null && !string.IsNullOrEmpty(cfg.CloudRefreshToken);
+        }
+
+        public static string BuildAuthUrl(string clientId, string redirectUri, string state)
+        {
+            return "https://accounts.google.com/o/oauth2/v2/auth" +
+                   "?client_id=" + Uri.EscapeDataString(clientId ?? "") +
+                   "&redirect_uri=" + Uri.EscapeDataString(redirectUri ?? "") +
+                   "&response_type=code" +
+                   "&scope=" + Uri.EscapeDataString(Scope) +
+                   "&access_type=offline" +
+                   "&prompt=consent" +
+                   "&state=" + Uri.EscapeDataString(state ?? "");
+        }
+
+        /// <summary>
+        /// Runs the loopback sign-in on the calling thread (use via ProgressDialog so the
+        /// UI stays responsive). On success the config holds the refresh token and email.
+        /// </summary>
+        public static string SignIn(AppConfig cfg, Action<string> progress)
+        {
+            if (cfg == null) throw new CloudException("App settings are missing.");
+            if (string.IsNullOrEmpty(cfg.CloudClientId) || string.IsNullOrEmpty(cfg.CloudClientSecret))
+                throw new CloudException("Add your Google client ID and client secret first (Cloud even if you just saved).");
+
+            HttpListener listener = null;
+            string redirect = null;
+            for (int port = 53682; port <= 53695 && listener == null; port++)
+            {
+                try
+                {
+                    HttpListener candidate = new HttpListener();
+                    candidate.Prefixes.Add("http://127.0.0.1:" + port + "/");
+                    candidate.Start();
+                    listener = candidate;
+                    redirect = "http://127.0.0.1:" + port + "/";
+                }
+                catch { }
+            }
+            if (listener == null)
+                throw new CloudException("Could not start the local sign-in listener on this PC.");
+
+            string state = Guid.NewGuid().ToString("N");
+            try
+            {
+                if (progress != null) progress("Opening your browser to sign in to Google...");
+                Process.Start(BuildAuthUrl(cfg.CloudClientId, redirect, state));
+
+                HttpListenerContext ctx = listener.GetContext();
+                Dictionary<string, string> query = ParseQuery(ctx.Request.Url == null ? "" : ctx.Request.Url.Query);
+                try
+                {
+                    string html = "<html><body style=\"font-family:sans-serif\">Signed in. You can close this tab and return to SaveDeck.</body></html>";
+                    byte[] bytes = Encoding.UTF8.GetBytes(html);
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "text/html";
+                    ctx.Response.ContentLength64 = bytes.Length;
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.Close();
+                }
+                catch { }
+
+                string error;
+                if (query.TryGetValue("error", out error) && error.Length > 0)
+                    throw new CloudException("Google sign-in was cancelled (" + error + ").");
+                string code;
+                string returnedState;
+                if (!query.TryGetValue("code", out code) || code.Length == 0)
+                    throw new CloudException("Google did not return a sign-in code.");
+                if (!query.TryGetValue("state", out returnedState) || returnedState != state)
+                    throw new CloudException("Sign-in state mismatch. Please try again.");
+
+                if (progress != null) progress("Finishing sign-in...");
+                string form = "client_id=" + Uri.EscapeDataString(cfg.CloudClientId) +
+                              "&client_secret=" + Uri.EscapeDataString(cfg.CloudClientSecret) +
+                              "&code=" + Uri.EscapeDataString(code) +
+                              "&grant_type=authorization_code" +
+                              "&redirect_uri=" + Uri.EscapeDataString(redirect);
+                string tokenBody = TokenPost(form);
+                string refresh = JsonString(tokenBody, "refresh_token");
+                string access = JsonString(tokenBody, "access_token");
+                if (refresh.Length == 0 || access.Length == 0)
+                    throw new CloudException("Google did not return a refresh token. Remove app access in your Google account and try again.");
+
+                lock (tokenLock)
+                {
+                    accessToken = access;
+                    accessExpiry = DateTime.Now.AddSeconds(Math.Max(60, JsonLong(tokenBody, "expires_in")));
+                }
+                cfg.CloudRefreshToken = refresh;
+                cfg.CloudFolderId = "";
+                cfg.CloudEmail = "";
+                try
+                {
+                    string info = ApiRequest(cfg, "GET", "https://www.googleapis.com/oauth2/v3/userinfo", null, null);
+                    cfg.CloudEmail = JsonString(info, "email");
+                }
+                catch { }
+                cfg.CloudEnabled = true;
+                try { cfg.Save(AppPaths.ConfigFile); } catch { }
+                return cfg.CloudEmail;
+            }
+            finally
+            {
+                try { listener.Stop(); } catch { }
+                try { listener.Close(); } catch { }
+            }
+        }
+
+        /// <summary>Uploads one local snapshot folder to Drive. Returns files uploaded (new/changed).</summary>
+        public static int UploadSnapshot(AppConfig cfg, BackupInfo info, Action<string> progress)
+        {
+            if (!IsSignedIn(cfg)) throw new CloudException("Not signed in to Google Drive.");
+            if (info == null || string.IsNullOrEmpty(info.Dir) || !Directory.Exists(info.Dir))
+                throw new CloudException("The backup folder was not found.");
+
+            string rootId = EnsureRootFolder(cfg);
+            Dictionary<string, string> folders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string profileId = EnsureFolder(cfg, info.Profile, rootId, folders);
+            string snapId = EnsureFolder(cfg, Path.GetFileName(info.Dir.TrimEnd('\\')), profileId, folders);
+
+            int uploaded = 0;
+            string[] files = Directory.GetFiles(info.Dir, "*", SearchOption.AllDirectories);
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            foreach (string file in files)
+            {
+                string rel = file.Substring(info.Dir.Length).TrimStart('\\');
+                if (progress != null) progress(info.Profile + "  " + rel);
+                string parent = snapId;
+                string dirRel = Path.GetDirectoryName(rel);
+                if (!string.IsNullOrEmpty(dirRel))
+                {
+                    foreach (string seg in dirRel.Split('\\'))
+                        if (seg.Length > 0) parent = EnsureFolder(cfg, seg, parent, folders);
+                }
+                if (UploadFile(cfg, file, Path.GetFileName(file), parent)) uploaded++;
+            }
+            try { cfg.Save(AppPaths.ConfigFile); } catch { }
+            return uploaded;
+        }
+
+        /// <summary>Uploads every managed local snapshot (skips files already identical in Drive).</summary>
+        public static int UploadAll(AppConfig cfg, string backupRoot, Action<string> progress)
+        {
+            if (!IsSignedIn(cfg)) throw new CloudException("Not signed in to Google Drive.");
+            int total = 0;
+            foreach (string profile in SaveBackups.Profiles(backupRoot))
+            {
+                foreach (BackupInfo info in SaveBackups.List(backupRoot, profile))
+                {
+                    if (progress != null) progress("Uploading " + profile + " backup from " + info.CreatedText + "...");
+                    total += UploadSnapshot(cfg, info, progress);
+                }
+            }
+            return total;
+        }
+
+        /// <summary>Fire-and-forget upload after a new local snapshot; failures go to cloud.log.</summary>
+        public static void EnqueueUpload(AppConfig cfg, BackupInfo info)
+        {
+            if (cfg == null || !cfg.CloudEnabled || !IsSignedIn(cfg) || info == null) return;
+            AppConfig snapshotCfg = cfg;
+            BackupInfo snapshotInfo = info;
+            if (Interlocked.Exchange(ref uploadQueued, 1) == 1) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { UploadSnapshot(snapshotCfg, snapshotInfo, null); }
+                catch (Exception ex) { LogCloud(ex); }
+                finally { Interlocked.Exchange(ref uploadQueued, 0); }
+            });
+        }
+
+        private static void LogCloud(Exception ex)
+        {
+            try
+            {
+                Directory.CreateDirectory(AppPaths.ConfigDir);
+                File.AppendAllText(Path.Combine(AppPaths.ConfigDir, "cloud.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + ex.Message + Environment.NewLine);
+            }
+            catch { }
+        }
+
+        // ---- Drive API plumbing ----
+
+        private static string AccessToken(AppConfig cfg)
+        {
+            lock (tokenLock)
+            {
+                if (accessToken.Length > 0 && accessExpiry > DateTime.Now.AddSeconds(60))
+                    return accessToken;
+            }
+            string form = "client_id=" + Uri.EscapeDataString(cfg.CloudClientId ?? "") +
+                          "&client_secret=" + Uri.EscapeDataString(cfg.CloudClientSecret ?? "") +
+                          "&refresh_token=" + Uri.EscapeDataString(cfg.CloudRefreshToken ?? "") +
+                          "&grant_type=refresh_token";
+            string body = TokenPost(form);
+            string access = JsonString(body, "access_token");
+            if (access.Length == 0) throw new CloudException("Google did not return an access token.");
+            lock (tokenLock)
+            {
+                accessToken = access;
+                accessExpiry = DateTime.Now.AddSeconds(Math.Max(60, JsonLong(body, "expires_in")));
+            }
+            return access;
+        }
+
+        private static string TokenPost(string form)
+        {
+            return HttpPostForm("https://oauth2.googleapis.com/token", form);
+        }
+
+        private static string HttpPostForm(string url, string form)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            req.ContentType = "application/x-www-form-urlencoded";
+            req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
+            req.Timeout = 30000;
+            byte[] bytes = Encoding.UTF8.GetBytes(form ?? "");
+            req.ContentLength = bytes.Length;
+            using (Stream s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+            try
+            {
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    return ReadBody(resp);
+            }
+            catch (WebException we)
+            {
+                string detail = ReadErrorBody(we);
+                throw new CloudException("Google request failed" + (detail.Length > 0 ? ": " + detail : "."));
+            }
+        }
+
+        private static string ApiRequest(AppConfig cfg, string method, string url, byte[] body, string contentType)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = method;
+                req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
+                req.Timeout = 60000;
+                req.Headers["Authorization"] = "Bearer " + AccessToken(cfg);
+                if (body != null)
+                {
+                    req.ContentType = contentType ?? "application/octet-stream";
+                    req.ContentLength = body.Length;
+                    using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                }
+                try
+                {
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                        return ReadBody(resp);
+                }
+                catch (WebException we)
+                {
+                    int status = we.Response == null ? 0 : (int)((HttpWebResponse)we.Response).StatusCode;
+                    if (status == 401 && attempt == 0)
+                    {
+                        lock (tokenLock) { accessToken = ""; accessExpiry = DateTime.MinValue; }
+                        continue;
+                    }
+                    string detail = ReadErrorBody(we);
+                    throw new CloudException(method + " failed (" + status + ")" + (detail.Length > 0 ? ": " + detail : "."));
+                }
+            }
+            throw new CloudException(method + " failed.");
+        }
+
+        private static string ReadBody(HttpWebResponse resp)
+        {
+            using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                return reader.ReadToEnd();
+        }
+
+        private static string ReadErrorBody(WebException we)
+        {
+            try
+            {
+                if (we.Response == null) return (we.Message ?? "").Trim();
+                string body = ReadBody((HttpWebResponse)we.Response);
+                string msg = JsonString(body, "message");
+                if (msg.Length > 0) return msg;
+                string err = JsonString(body, "error");
+                return (err.Length > 0 ? err : body.Trim()).Trim();
+            }
+            catch { return ""; }
+        }
+
+        private static string EnsureRootFolder(AppConfig cfg)
+        {
+            if (!string.IsNullOrEmpty(cfg.CloudFolderId))
+            {
+                try
+                {
+                    string body = ApiRequest(cfg, "GET",
+                        "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(cfg.CloudFolderId) + "?fields=id,name", null, null);
+                    if (JsonString(body, "id").Length > 0) return cfg.CloudFolderId;
+                }
+                catch { }
+            }
+            string found = FindFolder(cfg, RootFolderName, "root");
+            if (found.Length == 0) found = CreateFolder(cfg, RootFolderName, "root");
+            cfg.CloudFolderId = found;
+            return found;
+        }
+
+        private static string EnsureFolder(AppConfig cfg, string name, string parentId, Dictionary<string, string> cache)
+        {
+            string key = parentId + "/" + name;
+            string cached;
+            if (cache != null && cache.TryGetValue(key, out cached) && cached.Length > 0) return cached;
+            string id = FindFolder(cfg, name, parentId);
+            if (id.Length == 0) id = CreateFolder(cfg, name, parentId);
+            if (cache != null) cache[key] = id;
+            return id;
+        }
+
+        private static string FindFolder(AppConfig cfg, string name, string parentId)
+        {
+            string q = "name = '" + EscapeDriveQuery(name) +
+                       "' and mimeType = 'application/vnd.google-apps.folder'" +
+                       " and '" + EscapeDriveQuery(parentId) + "' in parents and trashed = false";
+            string url = "https://www.googleapis.com/drive/v3/files?fields=files(id,name)&pageSize=10&q=" +
+                         Uri.EscapeDataString(q);
+            string body = ApiRequest(cfg, "GET", url, null, null);
+            return JsonString(body, "id");
+        }
+
+        private static string CreateFolder(AppConfig cfg, string name, string parentId)
+        {
+            string json = "{\"name\":\"" + JsonEscape(name) +
+                          "\",\"mimeType\":\"application/vnd.google-apps.folder\",\"parents\":[\"" +
+                          JsonEscape(parentId) + "\"]}";
+            string body = ApiRequest(cfg, "POST", "https://www.googleapis.com/drive/v3/files?fields=id,name",
+                Encoding.UTF8.GetBytes(json), "application/json");
+            string id = JsonString(body, "id");
+            if (id.Length == 0) throw new CloudException("Google did not return the new folder id.");
+            return id;
+        }
+
+        private static bool UploadFile(AppConfig cfg, string localPath, string fileName, string parentId)
+        {
+            byte[] bytes = File.ReadAllBytes(localPath);
+            string existingId = "";
+            long existingSize = -1;
+            try
+            {
+                string q = "name = '" + EscapeDriveQuery(fileName) +
+                           "' and '" + EscapeDriveQuery(parentId) + "' in parents and trashed = false";
+                string url = "https://www.googleapis.com/drive/v3/files?fields=files(id,name,size)&pageSize=10&q=" +
+                             Uri.EscapeDataString(q);
+                string body = ApiRequest(cfg, "GET", url, null, null);
+                existingId = JsonString(body, "id");
+                existingSize = JsonLong(body, "size");
+            }
+            catch { }
+
+            if (existingId.Length > 0 && existingSize == bytes.Length) return false;
+
+            string boundary = "SaveDeckBoundary" + Guid.NewGuid().ToString("N");
+            string meta = existingId.Length > 0
+                ? "{\"name\":\"" + JsonEscape(fileName) + "\"}"
+                : "{\"name\":\"" + JsonEscape(fileName) + "\",\"parents\":[\"" + JsonEscape(parentId) + "\"]}";
+            MemoryStream ms = new MemoryStream();
+            WritePart(ms, boundary, "application/json; charset=UTF-8", Encoding.UTF8.GetBytes(meta));
+            WritePart(ms, boundary, "application/octet-stream", bytes);
+            string tail = "--" + boundary + "--\r\n";
+            byte[] tailBytes = Encoding.UTF8.GetBytes(tail);
+            ms.Write(tailBytes, 0, tailBytes.Length);
+
+            string uploadUrl = existingId.Length > 0
+                ? "https://www.googleapis.com/upload/drive/v3/files/" + Uri.EscapeDataString(existingId) + "?uploadType=multipart"
+                : "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart";
+            ApiRequest(cfg, existingId.Length > 0 ? "PATCH" : "POST", uploadUrl, ms.ToArray(),
+                "multipart/related; boundary=" + boundary);
+            return true;
+        }
+
+        private static void WritePart(MemoryStream ms, string boundary, string contentType, byte[] body)
+        {
+            string head = "--" + boundary + "\r\nContent-Type: " + contentType + "\r\n\r\n";
+            byte[] hb = Encoding.UTF8.GetBytes(head);
+            ms.Write(hb, 0, hb.Length);
+            ms.Write(body, 0, body.Length);
+            byte[] crlf = Encoding.UTF8.GetBytes("\r\n");
+            ms.Write(crlf, 0, crlf.Length);
+        }
+
+        // ---- small helpers (unit-tested) ----
+
+        internal static string EscapeDriveQuery(string value)
+        {
+            return (value ?? "").Replace("\\", "\\\\").Replace("'", "\\'");
+        }
+
+        internal static string JsonString(string body, string key)
+        {
+            if (string.IsNullOrEmpty(body)) return "";
+            Match m = Regex.Match(body, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+            if (!m.Success) return "";
+            return JsonUnescape(m.Groups[1].Value);
+        }
+
+        internal static long JsonLong(string body, string key)
+        {
+            if (string.IsNullOrEmpty(body)) return 0;
+            Match m = Regex.Match(body, "\"" + Regex.Escape(key) + "\"\\s*:\\s*(-?\\d+)");
+            long v;
+            return m.Success && long.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : 0;
+        }
+
+        private static string JsonEscape(string value)
+        {
+            return (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+
+        private static string JsonUnescape(string value)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (c == '\\' && i + 1 < value.Length)
+                {
+                    char n = value[++i];
+                    if (n == 'n') sb.Append('\n');
+                    else if (n == 'r') sb.Append('\r');
+                    else if (n == 't') sb.Append('\t');
+                    else sb.Append(n);
+                }
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static Dictionary<string, string> ParseQuery(string query)
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(query)) return map;
+            foreach (string pair in query.TrimStart('?').Split('&'))
+            {
+                if (pair.Length == 0) continue;
+                int eq = pair.IndexOf('=');
+                string k = eq < 0 ? pair : pair.Substring(0, eq);
+                string v = eq < 0 ? "" : pair.Substring(eq + 1);
+                map[Uri.UnescapeDataString(k)] = Uri.UnescapeDataString(v);
+            }
+            return map;
+        }
+    }
+}

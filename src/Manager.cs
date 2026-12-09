@@ -620,6 +620,8 @@ namespace SaveDeck
 
             BackupInfo info = SaveBackups.Create(BackupRoot, name, pi.TitleDir, TitleId, kind, progress);
             SaveBackups.ApplyRetention(BackupRoot, name, NormalizeBackupKeep(Config.BackupKeep));
+            if (Config.CloudEnabled && CloudSync.IsSignedIn(Config))
+                CloudSync.EnqueueUpload(Config, info);
             return info;
         }
 

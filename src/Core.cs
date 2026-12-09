@@ -58,6 +58,13 @@ namespace SaveDeck
         public int BackupKeep = 10;
         /// <summary>Optional backup folder. Empty uses Documents\SaveDeck Save Backups.</summary>
         public string BackupDir = "";
+        /// <summary>Optional Google Drive mirror of backups (off until signed in).</summary>
+        public bool CloudEnabled = false;
+        public string CloudClientId = "";
+        public string CloudClientSecret = "";
+        public string CloudRefreshToken = "";
+        public string CloudFolderId = "";
+        public string CloudEmail = "";
 
         public static AppConfig Load(string path)
         {
@@ -89,6 +96,12 @@ namespace SaveDeck
                         if (int.TryParse(v, out keep) && keep > 0) c.BackupKeep = keep;
                     }
                     else if (k == "backupdir") c.BackupDir = v;
+                    else if (k == "cloud") c.CloudEnabled = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k == "cloudclientid") c.CloudClientId = v;
+                    else if (k == "cloudclientsecret") c.CloudClientSecret = v;
+                    else if (k == "cloudrefresh") c.CloudRefreshToken = v;
+                    else if (k == "cloudfolder") c.CloudFolderId = v;
+                    else if (k == "cloudemail") c.CloudEmail = v;
                 }
             }
             catch { }
@@ -115,6 +128,12 @@ namespace SaveDeck
                 sb.AppendLine("backups=" + (BackupsEnabled ? "1" : "0"));
                 sb.AppendLine("backupkeep=" + BackupKeep);
                 sb.AppendLine("backupdir=" + (BackupDir ?? ""));
+                sb.AppendLine("cloud=" + (CloudEnabled ? "1" : "0"));
+                sb.AppendLine("cloudclientid=" + (CloudClientId ?? ""));
+                sb.AppendLine("cloudclientsecret=" + (CloudClientSecret ?? ""));
+                sb.AppendLine("cloudrefresh=" + (CloudRefreshToken ?? ""));
+                sb.AppendLine("cloudfolder=" + (CloudFolderId ?? ""));
+                sb.AppendLine("cloudemail=" + (CloudEmail ?? ""));
                 // Atomic save: a crash mid-write must never truncate the settings file.
                 string tmp = path + ".tmp";
                 File.WriteAllText(tmp, sb.ToString(), Encoding.UTF8);
