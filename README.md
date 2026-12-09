@@ -27,12 +27,14 @@ Google Drive desktop folder automatically once Drive is signed in there
 by itself when Drive appears). **Upload backups** sends existing ones.
 Backups that exist only in Drive are listed too — **Restore** offers **Local**
 or **Cloud**; choosing Cloud downloads it first, then restores it.
+**Delete backup** removes the local and cloud copies (a typed passcode is
+required); selecting a profile row deletes all of its backups everywhere.
 
 ## Safety
 
 - Close the game before switching, deleting or restoring.
-- Two profile names resolving to the same folder are flagged **Shared** and refused
-  until made private.
+- Two profile names resolving to the same folder are flagged **Shared**; switching
+  to or restoring into them is refused while they share one folder.
 - Don't delete `Documents\SaveDeck Save Backups` — it's your backup copy if a
   runner folder is removed.
 

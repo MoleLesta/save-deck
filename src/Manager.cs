@@ -165,13 +165,6 @@ namespace SaveDeck
         }
     }
 
-    public sealed class DetachResult
-    {
-        public long Bytes;
-        public bool Changed;
-        public string Detail = "";
-    }
-
     public sealed class LaunchResult
     {
         public Process Process;
@@ -557,98 +550,6 @@ namespace SaveDeck
             return null;
         }
 
-        /// <summary>
-        /// Copies the real files behind any title/saves/storage junction into the profile,
-        /// then replaces the junction with that private copy. The link target is never
-        /// modified, so this is safe to run while another profile tool owns the original data.
-        /// </summary>
-        public DetachResult DetachProfile(string name, Action<string> progress)
-        {
-            if (ProcessUtil.GameIsRunning())
-                throw new InvalidOperationException("Close the game before changing profile links.");
-
-            string dir = Path.Combine(ProfilesDir, name);
-            if (!Directory.Exists(dir))
-                throw new DirectoryNotFoundException("The profile folder does not exist:\n" + dir);
-
-            string title = NormalizeProfileLayout(name);
-            if (title == null || !HasSaveFolder(title))
-                throw new DirectoryNotFoundException("The profile has no " + TitleId + " save folder.");
-
-            DetachResult result = new DetachResult();
-            if (Junction.IsJunction(title))
-            {
-                result.Bytes += Materialize(title, progress, "title " + TitleId);
-                result.Changed = true;
-            }
-            else
-            {
-                string saves = Path.Combine(title, "saves");
-                string storage = Path.Combine(title, "storage");
-                if (Junction.IsJunction(saves))
-                {
-                    result.Bytes += Materialize(saves, progress, "saves");
-                    result.Changed = true;
-                }
-                if (Junction.IsJunction(storage))
-                {
-                    result.Bytes += Materialize(storage, progress, "storage");
-                    result.Changed = true;
-                }
-            }
-
-            result.Detail = result.Changed ? "copied into a private profile" : "already private";
-            return result;
-        }
-
-        private static long Materialize(string link, Action<string> progress, string label)
-        {
-            if (!Junction.IsJunction(link))
-                throw new IOException("Not a link:\n" + link);
-
-            string target = FileUtil.ResolveFinal(link);
-            if (string.IsNullOrEmpty(target) || !Directory.Exists(target))
-                throw new DirectoryNotFoundException(
-                    "The link target is missing, so it cannot be copied:\n" + link);
-
-            string temp = link.TrimEnd('\\') + ".__private";
-            if (Directory.Exists(temp)) FileUtil.DeleteTreeSafe(temp);
-
-            long bytes = 0;
-            try
-            {
-                if (progress != null) progress("Copying " + label + " from " + target);
-                bytes = FileUtil.CopyTree(target, temp, progress, label);
-                if (FileUtil.ContainsFile(target) && !FileUtil.ContainsFile(temp))
-                    throw new IOException("The private copy of \"" + label +
-                        "\" contains no files. The link was left unchanged.");
-
-                // Keep the save and settings; the other tool's temp/crash logs are not ours.
-                if (Directory.Exists(Path.Combine(temp, "temp")))
-                    FileUtil.DeleteTreeSafe(Path.Combine(temp, "temp"));
-                string crash = Path.Combine(temp, "crashes.log");
-                if (File.Exists(crash)) { try { File.Delete(crash); } catch { } }
-
-                Junction.Remove(link);
-                Directory.Move(temp, link);
-            }
-            catch
-            {
-                try
-                {
-                    // If the link was already removed but the final move failed, put the
-                    // private copy back so the profile is never left without a save folder.
-                    if (!Directory.Exists(link) && Directory.Exists(temp))
-                        Directory.Move(temp, link);
-                    else if (Directory.Exists(temp))
-                        FileUtil.DeleteTreeSafe(temp);
-                }
-                catch { }
-                throw;
-            }
-            return bytes;
-        }
-
         public static string NormalizeDisplayMode(string mode)
         {
             string m = (mode ?? "").Trim().ToLowerInvariant();
@@ -873,12 +774,15 @@ namespace SaveDeck
                 throw new InvalidOperationException(
                     "This profile shares its saves/storage with \"" + pi.SharedWith + "\". " +
                     "Restoring would overwrite the shared folder both names use. " +
-                    "Use \"Make private\" on one of them first.");
+                    "Delete the alias name you don't need, or import the save folder into a new " +
+                    "profile (an import always makes a private copy), then restore there.");
             if (pi.IsLinked || (pi.TitleDir != null && Junction.IsJunction(pi.TitleDir)) ||
                 (pi.TitleDir != null && (Junction.IsJunction(Path.Combine(pi.TitleDir, "saves")) ||
                                          Junction.IsJunction(Path.Combine(pi.TitleDir, "storage")))))
                 throw new InvalidOperationException(
-                    "This profile is linked to another folder. Use \"Make private\" before restoring a backup.");
+                    "This profile is linked to another folder, so restoring into it would change " +
+                    "that folder too. Delete this profile and import the folder again (an import " +
+                    "always makes a private copy), then restore.");
             if (pi.TitleDir == null)
                 throw new DirectoryNotFoundException("The profile has no " + TitleId + " save folder.");
 
@@ -943,20 +847,68 @@ namespace SaveDeck
             return RestoreBackup(name, local, progress);
         }
 
-        /// <summary>Permanently removes one managed snapshot.</summary>
+        /// <summary>
+        /// Permanently removes one snapshot everywhere it exists: its Google Drive copy
+        /// (when there is one) and its local managed copy. The cloud copy goes first, so
+        /// if Drive cannot be reached the local copy is left intact for a retry. A
+        /// cloud-only snapshot deletes just the cloud copy.
+        /// </summary>
         public void DeleteBackup(BackupInfo backup)
         {
             if (backup == null) return;
             if (ProcessUtil.GameIsRunning())
                 throw new InvalidOperationException("Close the game before deleting a backup.");
+
+            if (backup.CloudOnly)
+            {
+                if (CloudSync.DeleteCloudSnapshot(Config, backup) == 0 &&
+                    !SaveBackups.IsManagedSnapshot(BackupRoot, backup.Dir))
+                    throw new InvalidOperationException(
+                        "That cloud backup could not be found in Google Drive. Nothing was deleted.");
+                return;
+            }
+
             if (!SaveBackups.IsManagedSnapshot(BackupRoot, backup.Dir))
                 throw new InvalidOperationException(
                     "Refusing to delete a folder that is not a managed save backup.");
+            try
+            {
+                CloudSync.DeleteCloudSnapshot(Config, backup);
+            }
+            catch (CloudException ex)
+            {
+                throw new InvalidOperationException(
+                    "The local copy was NOT deleted because its Google Drive copy could not be deleted:\n\n" +
+                    ex.Message, ex);
+            }
             FileUtil.DeleteTreeSafe(backup.Dir);
             string owner = !string.IsNullOrEmpty(backup.Profile)
                 ? backup.Profile
                 : Path.GetFileName(Path.GetDirectoryName(backup.Dir.TrimEnd('\\')));
             if (!string.IsNullOrEmpty(owner)) SaveBackups.PruneEmptyProfileFolder(BackupRoot, owner);
+        }
+
+        /// <summary>
+        /// Permanently removes every backup of one profile — all local snapshots and all
+        /// cloud copies — so the profile leaves no entry in the backup browser. Returns
+        /// how many snapshot copies were removed. The profile itself is not touched.
+        /// </summary>
+        public int DeleteAllBackups(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                throw new InvalidOperationException("Choose a profile whose backups to delete.");
+            if (ProcessUtil.GameIsRunning())
+                throw new InvalidOperationException("Close the game before deleting backups.");
+
+            int removed = 0;
+            foreach (BackupInfo local in ListBackups(name))
+            {
+                DeleteBackup(local); // includes that snapshot's cloud copy
+                removed++;
+            }
+            removed += CloudSync.DeleteAllCloudSnapshots(Config, name);
+            SaveBackups.PruneEmptyProfileFolder(BackupRoot, name);
+            return removed;
         }
 
         /// <summary>Name of the profile the data junction currently points at, or null.</summary>
@@ -1435,8 +1387,8 @@ namespace SaveDeck
                         "\"" + name + "\" shares its saves/storage with \"" + targetInfo.SharedWith + "\".\n\n" +
                         "They are the same data, not separate profiles. Playing either one writes " +
                         "into that shared folder.\n\n" +
-                        "Use \"Make private\" on \"" + name + "\" first to copy the files into its own " +
-                        "folder, then switch to it.");
+                        "Delete the alias name you don't need, or import the save folder into a new " +
+                        "profile (an import always makes a private copy), then switch to that.");
             }
 
             // Promote a nested title folder. It must run even when this profile is

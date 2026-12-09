@@ -27,7 +27,6 @@ namespace SaveDeck
             duplicateButton.Click += DuplicateProfile;
             renameButton.Click += RenameProfile;
             deleteButton.Click += DeleteProfile;
-            privateButton.Click += MakeProfilePrivate;
             purgeButton.Click += CleanDeleted;
 
             setActiveButton.Click += SetActiveProfile;
@@ -817,7 +816,6 @@ namespace SaveDeck
             if (duplicateButton != null) duplicateButton.Enabled = !locked && pi != null;
             if (renameButton != null) renameButton.Enabled = !locked && pi != null;
             if (deleteButton != null) deleteButton.Enabled = !locked && pi != null && !pi.IsActive;
-            if (privateButton != null) privateButton.Enabled = !locked && pi != null && pi.IsLinked;
 
             if (tips != null)
             {
@@ -831,10 +829,6 @@ namespace SaveDeck
                     tips.SetToolTip(deleteButton, pi != null && pi.IsActive
                         ? "The active profile cannot be deleted. Switch to another profile first."
                         : "Permanently delete the selected profile");
-                if (privateButton != null)
-                    tips.SetToolTip(privateButton, pi != null && pi.IsLinked
-                        ? "Copy the linked files into this profile so it becomes independent"
-                        : "This profile already holds a private copy (nothing to do)");
             }
 
             if (activeHint != null)

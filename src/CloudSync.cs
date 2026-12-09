@@ -646,6 +646,103 @@ namespace SaveDeck
             }
         }
 
+        private static bool SameCloudSnapshot(BackupInfo a, BackupInfo b)
+        {
+            if (a == null || b == null) return false;
+            if (!string.Equals(SaveBackups.SafeName(a.Profile), SaveBackups.SafeName(b.Profile),
+                    StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrEmpty(a.Stamp) && !string.IsNullOrEmpty(b.Stamp))
+                return string.Equals(a.Stamp, b.Stamp, StringComparison.Ordinal);
+            string an = SnapshotNameOf(a);
+            string bn = SnapshotNameOf(b);
+            return an.Length > 0 && string.Equals(an, bn, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void PruneEmptyMirrorProfile(AppConfig cfg, string profile)
+        {
+            try
+            {
+                string dir = Path.Combine(cfg.CloudDrivePath, RootFolderName, SaveBackups.SafeName(profile));
+                if (!Directory.Exists(dir)) return;
+                if (Directory.GetFileSystemEntries(dir).Length == 0) FileUtil.DeleteTreeSafe(dir);
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Deletes one snapshot's copy from the cloud (Drive-folder mirror folder, or the
+        /// Drive folder via the API in OAuth mode). Accepts a local or cloud-only
+        /// BackupInfo. Returns 1 when a cloud copy was deleted, 0 when none exists.
+        /// </summary>
+        public static int DeleteCloudSnapshot(AppConfig cfg, BackupInfo snapshot)
+        {
+            if (cfg == null || snapshot == null) return 0;
+            string profile = (snapshot.Profile ?? "").Trim();
+            string name = SnapshotNameOf(snapshot);
+            if (profile.Length == 0 || !IsSafeNameSegment(name))
+                throw new CloudException("That backup has an unsafe name and cannot be deleted from the cloud.");
+
+            if (IsSignedIn(cfg))
+            {
+                BackupInfo match = null;
+                foreach (BackupInfo c in ListCloudBackupsOAuth(cfg))
+                    if (SameCloudSnapshot(snapshot, c)) { match = c; break; }
+                if (match == null || string.IsNullOrEmpty(match.CloudId)) return 0;
+                ApiRequest(cfg, "DELETE",
+                    "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(match.CloudId), null, null);
+                return 1;
+            }
+
+            if (!string.IsNullOrEmpty(cfg.CloudDrivePath))
+            {
+                string profileRoot = Path.GetFullPath(Path.Combine(
+                    cfg.CloudDrivePath, RootFolderName, SaveBackups.SafeName(profile))).TrimEnd('\\');
+                string path = !string.IsNullOrEmpty(snapshot.CloudDir)
+                    ? snapshot.CloudDir
+                    : Path.Combine(profileRoot, name);
+                string full = Path.GetFullPath(path).TrimEnd('\\');
+                if (!string.Equals(Path.GetFileName(full), name, StringComparison.OrdinalIgnoreCase) ||
+                    !(full + "\\").StartsWith(profileRoot + "\\", StringComparison.OrdinalIgnoreCase))
+                    throw new CloudException("Refusing to delete a cloud folder outside the SaveDeck Backups folder.");
+                if (!Directory.Exists(full)) return 0;
+                FileUtil.DeleteTreeSafe(full);
+                PruneEmptyMirrorProfile(cfg, profile);
+                return 1;
+            }
+            return 0;
+        }
+
+        /// <summary>Deletes every cloud copy held for one profile. Returns how many snapshots were removed.</summary>
+        public static int DeleteAllCloudSnapshots(AppConfig cfg, string profile)
+        {
+            if (cfg == null || string.IsNullOrEmpty(profile)) return 0;
+            if (IsSignedIn(cfg))
+            {
+                int removed = 0;
+                foreach (BackupInfo c in ListCloudBackupsOAuth(cfg))
+                {
+                    if (!string.Equals(SaveBackups.SafeName(c.Profile), SaveBackups.SafeName(profile),
+                            StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.IsNullOrEmpty(c.CloudId)) continue;
+                    ApiRequest(cfg, "DELETE",
+                        "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(c.CloudId), null, null);
+                    removed++;
+                }
+                return removed;
+            }
+            if (!string.IsNullOrEmpty(cfg.CloudDrivePath))
+            {
+                string dir = Path.Combine(cfg.CloudDrivePath, RootFolderName, SaveBackups.SafeName(profile));
+                if (!Directory.Exists(dir)) return 0;
+                int removed = 0;
+                foreach (string snap in Directory.GetDirectories(dir))
+                    if (!Path.GetFileName(snap).EndsWith(".partial", StringComparison.OrdinalIgnoreCase)) removed++;
+                FileUtil.DeleteTreeSafe(dir);
+                return removed;
+            }
+            return 0;
+        }
+
         private static void DownloadFolder(AppConfig cfg, string folderId, string destDir,
             Action<string> progress, string prefix,
             Dictionary<string, FolderListing> cache, int depth)

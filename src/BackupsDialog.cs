@@ -204,7 +204,7 @@ namespace SaveDeck
             tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive. Drive keeps only the newest 3 snapshots per profile.");
             tips.SetToolTip(backupButton, "Back up this profile now");
             tips.SetToolTip(restoreButton, "Restore the selected backup");
-            tips.SetToolTip(deleteButton, "Permanently delete the selected backup");
+            tips.SetToolTip(deleteButton, "Permanently delete the selected backup (local + cloud) - a passcode is required. Select a profile to delete all of its backups.");
             tips.SetToolTip(openButton, "Open the backups folder");
             tips.SetToolTip(list, "Double-click a profile to expand or collapse its backups. Click a backup to see its details; double-click a backup to restore it.");
             ModernButton closeButton = MakeButton("Close", ButtonKind.Ghost, Theme.Muted,
@@ -1309,8 +1309,25 @@ namespace SaveDeck
             bool has = selectedBackup != null && !running;
             backupButton.Enabled = !running && exists;
             restoreButton.Enabled = has;
-            // Cloud-only snapshots live in Drive; Delete backup only ever removes local managed copies.
-            deleteButton.Enabled = has && !cloudOnlySelected;
+            // Delete removes local AND cloud copies. It is available for a snapshot
+            // (local or cloud-only) and for a whole profile row (all of its backups).
+            ProfileStatus selectedStatus = SelectedProfileStatus();
+            BackupRow selectedRow = SelectedRow();
+            bool isProfileRow = selectedRow != null && selectedRow.Backup == null &&
+                                selectedStatus != null && !selectedRow.IsPlaceholder;
+            bool hasProfileBackups = isProfileRow &&
+                (selectedStatus.Backups.Count + selectedStatus.CloudOnlyBackups.Count) > 0;
+            deleteButton.Enabled = !running && (has || hasProfileBackups);
+            if (tips != null && deleteButton != null)
+            {
+                if (hasProfileBackups && selectedBackup == null)
+                    tips.SetToolTip(deleteButton, "Permanently delete ALL backups of \"" + selectedStatus.Name +
+                        "\" (local + cloud) - a passcode is required");
+                else if (cloudOnlySelected)
+                    tips.SetToolTip(deleteButton, "Permanently delete this backup from Google Drive - a passcode is required");
+                else if (selectedBackup != null)
+                    tips.SetToolTip(deleteButton, "Permanently delete this backup locally and in Google Drive - a passcode is required");
+            }
             if (tips != null && restoreButton != null)
             {
                 if (cloudOnlySelected)
@@ -1320,8 +1337,6 @@ namespace SaveDeck
                 else
                     tips.SetToolTip(restoreButton, "Restore the selected backup");
             }
-            if (tips != null && deleteButton != null && cloudOnlySelected)
-                tips.SetToolTip(deleteButton, "Cloud-only backups are deleted in Google Drive, not here");
             autoToggle.Enabled = !running;
             if (tips != null && backupButton != null)
                 tips.SetToolTip(backupButton, exists
@@ -1579,32 +1594,224 @@ namespace SaveDeck
 
         private void DeleteSelected()
         {
-            BackupInfo backup = SelectedBackup();
-            if (backup == null) return;
+            BackupRow row = SelectedRow();
+            if (row == null) return;
             if (ProcessUtil.GameIsRunning())
             {
                 MessageBox.Show(this, "Close the game before deleting a backup.", "Save backups",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            if (MessageBox.Show(this,
-                    "Permanently delete this snapshot?\n\n" + backup.Summary + "\n" + backup.Dir +
-                    "\n\nThis cannot be undone.",
-                    "Delete save backup", MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
-            try
+            ProfileStatus st = row.Status;
+            BackupInfo backup = row.Backup;
+            bool profileScope = backup == null && st != null && !row.IsPlaceholder;
+            if (backup == null && !profileScope) return;
+
+            string body;
+            if (profileScope)
             {
-                manager.DeleteBackup(backup);
-                // The tree rebuild drops a deleted profile once its last backup is gone
-                // and keeps the selection on the same profile's next-newest backup.
-                RefreshTree();
-                SetStatus("Deleted a backup from " + backup.CreatedText + ".", Theme.Cyan);
+                int localCount = st.Backups.Count;
+                int cloudOnlyCount = st.CloudOnlyBackups.Count;
+                int cloudCount = st.CloudBackups != null ? st.CloudBackups.Count : 0;
+                if (localCount + cloudOnlyCount == 0) return;
+                body = "Permanently delete ALL backups of \"" + st.Name + "\"?\n\n" +
+                       "Local backups on this PC: " + localCount + "\r\n" +
+                       "Backups only in Google Drive: " + cloudOnlyCount +
+                       (CloudConnected()
+                           ? "\r\n" + (cloudCount > 0
+                               ? "Google Drive copies to delete: " + cloudCount + " (includes copies of local backups)."
+                               : "Google Drive copies of these backups (if any) will also be deleted.")
+                           : "") +
+                       "\r\n\r\n" +
+                       (st.Exists
+                           ? "The profile itself is NOT deleted - only its backups."
+                           : "This deleted profile will disappear from this list.") +
+                       "\r\n\r\nThis cannot be undone.";
             }
-            catch (Exception ex)
+            else
             {
-                SetStatus("Delete failed: " + ex.Message, Theme.Red);
-                ShowError("Delete backup failed", ex);
+                bool hasCloud = backup.CloudOnly ||
+                                FindCloudCounterpart(st, backup) != null ||
+                                (CloudFolderMode() && BackupInCloud(backup, st != null ? st.Name : backup.Profile));
+                body = "Permanently delete this backup?\n\n" +
+                       "\"" + profileName + "\"\n" + backup.Summary + "\n\n" +
+                       (backup.CloudOnly
+                           ? "Cloud copy in Google Drive: will be deleted."
+                           : "Local copy on this PC: will be deleted.") +
+                       (hasCloud && !backup.CloudOnly ? "\r\nCloud copy in Google Drive: will be deleted too." : "") +
+                       (CloudConnected() && !hasCloud ? "\r\nIts Google Drive copy (if one exists) will also be deleted." : "") +
+                       "\r\n\r\nThis cannot be undone.";
+            }
+
+            if (!DeleteConfirmDialog.Show(this, body)) return;
+
+            SetStatus(profileScope
+                ? "Deleting all backups of \"" + st.Name + "\"..."
+                : "Deleting backup...", Theme.Cyan);
+            Exception error;
+            operationBusy = true;
+            int removed = ProgressDialog.Run<int>(this, "Deleting backups",
+                delegate(Action<string> report)
+                {
+                    if (profileScope)
+                    {
+                        report("Deleting every backup of \"" + st.Name + "\" (local + cloud)...");
+                        return manager.DeleteAllBackups(st.Name);
+                    }
+                    report("Deleting the backup (local + cloud)...");
+                    manager.DeleteBackup(backup);
+                    return 1;
+                }, out error);
+            operationBusy = false;
+            cloudBackupsCache = null; // the cloud changed; refetch its listing
+            RefreshTree();
+            EnsureOAuthCloudList();
+            if (error != null)
+            {
+                SetStatus("Delete failed: " + error.Message, Theme.Red);
+                ShowError("Delete backup failed", error);
+                return;
+            }
+            SetStatus(profileScope
+                ? "Deleted " + removed + (removed == 1 ? " backup" : " backups") + " of \"" + st.Name + "\" everywhere (local + cloud)."
+                : "Deleted the backup from " + backup.CreatedText + " (local + cloud).", Theme.Cyan);
+        }
+
+        /// <summary>
+        /// Passcode confirmation for permanent deletion: a fresh 6-digit code is
+        /// generated each time and the Delete button stays disabled until the user
+        /// types exactly that code. Deliberate friction against accidental clicks.
+        /// </summary>
+        private sealed class DeleteConfirmDialog : Form
+        {
+            private bool confirmed;
+
+            public static bool Show(IWin32Window owner, string bodyText)
+            {
+                DeleteConfirmDialog dialog = new DeleteConfirmDialog(bodyText);
+                using (dialog)
+                {
+                    dialog.ShowDialog(owner);
+                    return dialog.confirmed;
+                }
+            }
+
+            private DeleteConfirmDialog(string bodyText)
+            {
+                string code;
+                using (System.Security.Cryptography.RandomNumberGenerator rng =
+                    System.Security.Cryptography.RandomNumberGenerator.Create())
+                {
+                    byte[] bytes = new byte[4];
+                    rng.GetBytes(bytes);
+                    int value = Math.Abs(BitConverter.ToInt32(bytes, 0) % 900000) + 100000;
+                    code = value.ToString("D6");
+                }
+
+                Text = "Delete permanently";
+                FormBorderStyle = FormBorderStyle.FixedDialog;
+                StartPosition = FormStartPosition.CenterParent;
+                MaximizeBox = false;
+                MinimizeBox = false;
+                ShowInTaskbar = false;
+                KeyPreview = true;
+                BackColor = Theme.Bg;
+                ForeColor = Theme.Text;
+                Font = Theme.Body;
+                ClientSize = new Size(480, 348);
+                DoubleBuffered = true;
+
+                Label title = new Label();
+                title.Text = "Permanently delete?";
+                title.Font = Theme.H2;
+                title.ForeColor = Theme.Red;
+                title.BackColor = Color.Transparent;
+                title.SetBounds(24, 18, 432, 28);
+                Controls.Add(title);
+
+                Label body = new Label();
+                body.Font = Theme.Small;
+                body.ForeColor = Theme.Muted;
+                body.BackColor = Color.Transparent;
+                body.SetBounds(24, 52, 432, 118);
+                body.Text = bodyText;
+                Controls.Add(body);
+
+                Label prompt = new Label();
+                prompt.Text = "To confirm, type this code:";
+                prompt.Font = Theme.SmallBold;
+                prompt.ForeColor = Theme.Text;
+                prompt.BackColor = Color.Transparent;
+                prompt.SetBounds(24, 182, 432, 18);
+                Controls.Add(prompt);
+
+                Label codeLabel = new Label();
+                codeLabel.Text = code;
+                codeLabel.Font = new Font("Consolas", 20f, FontStyle.Bold, GraphicsUnit.Point);
+                codeLabel.ForeColor = Theme.Cyan;
+                codeLabel.BackColor = Color.Transparent;
+                codeLabel.SetBounds(24, 202, 432, 32);
+                Controls.Add(codeLabel);
+
+                TextBox entry = new TextBox();
+                entry.Font = new Font("Consolas", 14f, FontStyle.Regular, GraphicsUnit.Point);
+                entry.BackColor = Theme.CardAlt;
+                entry.ForeColor = Theme.Text;
+                entry.BorderStyle = BorderStyle.FixedSingle;
+                entry.SetBounds(24, 240, 200, 32);
+                Controls.Add(entry);
+
+                ModernButton deleteButton = new ModernButton();
+                deleteButton.Text = "Delete permanently";
+                deleteButton.Kind = ButtonKind.Danger;
+                deleteButton.Accent = Theme.Red;
+                deleteButton.Font = Theme.SmallBold;
+                deleteButton.SetBounds(24, 288, 208, 44);
+                deleteButton.Enabled = false;
+                deleteButton.Click += delegate { confirmed = true; Close(); };
+                Controls.Add(deleteButton);
+
+                ModernButton cancelButton = new ModernButton();
+                cancelButton.Text = "Cancel";
+                cancelButton.Kind = ButtonKind.Secondary;
+                cancelButton.Accent = Theme.Muted;
+                cancelButton.Font = Theme.SmallBold;
+                cancelButton.SetBounds(248, 288, 208, 44);
+                cancelButton.Click += delegate { confirmed = false; Close(); };
+                Controls.Add(cancelButton);
+
+                entry.TextChanged += delegate
+                {
+                    deleteButton.Enabled = string.Equals(entry.Text.Trim(), code, StringComparison.Ordinal);
+                };
+                entry.KeyDown += delegate(object sender, KeyEventArgs e)
+                {
+                    if (e.KeyCode == Keys.Enter && deleteButton.Enabled)
+                    {
+                        e.SuppressKeyPress = true;
+                        confirmed = true;
+                        Close();
+                    }
+                };
+                ActiveControl = entry;
+
+                KeyDown += delegate(object sender, KeyEventArgs e)
+                {
+                    if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; confirmed = false; Close(); }
+                };
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                using (LinearGradientBrush br = new LinearGradientBrush(
+                    new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height)),
+                    Theme.BgTop, Theme.Bg, 90f))
+                    e.Graphics.FillRectangle(br, ClientRectangle);
+                using (LinearGradientBrush strip = new LinearGradientBrush(
+                    new Rectangle(0, 0, Math.Max(1, Width), 4), Theme.Red, Theme.Cyan, 0f))
+                    e.Graphics.FillRectangle(strip, new Rectangle(0, 0, Width, 4));
+                base.OnPaint(e);
             }
         }
 

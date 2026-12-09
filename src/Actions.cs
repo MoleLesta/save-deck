@@ -250,7 +250,7 @@ namespace SaveDeck
                            "the two profiles are independent copies.";
             if (result.DestinationLinks > 0)
                 summary += "\n\nWarning: " + result.DestinationLinks + " link(s) were found inside the imported profile. " +
-                           "It may still share data with another folder; use \"Make private\" to copy it.";
+                           "It may still share data with another folder.";
             else
                 summary += "\n\nThe imported profile is private (no junctions inside it).";
             MessageBox.Show(this, summary, "Import save", MessageBoxButtons.OK,
@@ -307,68 +307,6 @@ namespace SaveDeck
 
             RefreshProfiles(name);
             SetStatus("Duplicated \"" + pi.Name + "\" as \"" + name + "\" (" + FileUtil.FormatBytes(bytes) + ").",
-                Theme.Green, false);
-        }
-
-        private void MakeProfilePrivate(object sender, EventArgs e)
-        {
-            ProfileInfo pi = SelectedProfile();
-            if (pi == null)
-            {
-                MessageBox.Show(this, "Select a profile first.", "Make private",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            if (!pi.IsLinked)
-            {
-                MessageBox.Show(this,
-                    "\"" + pi.Name + "\" already contains a private copy of its save files.",
-                    "Make private", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            if (ProcessUtil.GameIsRunning())
-            {
-                MessageBox.Show(this, "Close the game before changing profile links.",
-                    "Make private", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            if (ProcessUtil.OtherProfileToolRunning())
-            {
-                if (MessageBox.Show(this,
-                        "Another profile tool is running and may be using the linked folder.\n\n" +
-                        "Making a private copy only reads the original, but close that tool first to be safe. Continue?",
-                        "Another tool is running", MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                    return;
-            }
-
-            string target = string.IsNullOrEmpty(pi.LinkedTarget) ? "(unknown link target)" : pi.LinkedTarget;
-            if (MessageBox.Show(this,
-                    "\"" + pi.Name + "\" is a link, not a private copy.\n\nIt resolves to:\n" + target +
-                    "\n\nThe game and the other profile tool write to the same files. If you edit or play this " +
-                    "profile, the linked folder changes too.\n\n" +
-                    "Make a private copy now? The real files are copied into this profile, the link is replaced, " +
-                    "and the original folder is left untouched.",
-                    "Make profile private", MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-
-            SetStatus("Making \"" + pi.Name + "\" private...", Theme.Cyan, true);
-            Exception error;
-            DetachResult result = ProgressDialog.Run<DetachResult>(this, "Making profile private",
-                delegate(Action<string> report) { return manager.DetachProfile(pi.Name, report); },
-                out error);
-            if (error != null)
-            {
-                SetStatus("Make private failed: " + error.Message, Theme.Red, false);
-                ShowError("Make private failed", error);
-                RefreshProfiles(pi.Name);
-                return;
-            }
-
-            RefreshProfiles(pi.Name);
-            SetStatus(result.Changed
-                    ? "\"" + pi.Name + "\" now uses a private copy (" + FileUtil.FormatBytes(result.Bytes) + ")."
-                    : "\"" + pi.Name + "\" was already private.",
                 Theme.Green, false);
         }
 
@@ -528,8 +466,9 @@ namespace SaveDeck
                     "\"" + name + "\" shares its saves/storage with \"" + target.SharedWith + "\".\n\n" +
                     "They are the same data, not separate profiles: playing either one overwrites " +
                     "the other's progression.\n\n" +
-                    "Use \"Make private\" on \"" + name + "\" first to copy the files into its own " +
-                    "folder. Switching is blocked until it is independent.",
+                    "Delete the alias name you don't need, or import the save folder into a new " +
+                    "profile (an import always makes a private copy). Switching is blocked while " +
+                    "the two names share one folder.",
                     "Shared profile", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return false;
             }
@@ -541,8 +480,7 @@ namespace SaveDeck
                 if (MessageBox.Show(this,
                         "\"" + name + "\" is a link, not a private copy.\n\nThis profile's save files live in:\n" +
                         linkTarget + "\n\nPlaying or editing it writes into that shared folder, so any other " +
-                        "profile that uses the same link changes too.\n\n" +
-                        "Use \"Make private\" to copy the files into this profile and stop sharing.\n\nSwitch to it anyway?",
+                        "profile that uses the same link changes too.\n\nSwitch to it anyway?",
                         "Linked profile", MessageBoxButtons.YesNo,
                         MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return false;
@@ -843,8 +781,7 @@ namespace SaveDeck
                 if (MessageBox.Show(this,
                         "\"" + pi.Name + "\" shares its saves/storage with \"" + pi.SharedWith + "\".\n\n" +
                         "They are the same data, not separate profiles. Playing now writes into the " +
-                        "shared folder and changes \"" + pi.SharedWith + "\" too.\n\n" +
-                        "Use \"Make private\" first for an independent save.\n\nLaunch anyway?",
+                        "shared folder and changes \"" + pi.SharedWith + "\" too.\n\nLaunch anyway?",
                         "Shared profile", MessageBoxButtons.YesNo,
                         MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return false;
@@ -857,8 +794,7 @@ namespace SaveDeck
                 if (MessageBox.Show(this,
                         "\"" + pi.Name + "\" is a linked profile, not a private copy.\n\nIts save files live in:\n" +
                         linkTarget + "\n\nWhen you play, the game writes into that shared folder. Any profile " +
-                        "or other profile tool that uses the same link will see the changes.\n\n" +
-                        "Use \"Make private\" first if you want an independent save.\n\nLaunch anyway?",
+                        "or other profile tool that uses the same link will see the changes.\n\nLaunch anyway?",
                         "Linked profile", MessageBoxButtons.YesNo,
                         MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return false;

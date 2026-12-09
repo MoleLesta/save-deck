@@ -346,20 +346,6 @@ namespace SaveDeck
             Check(File.ReadAllText(Path.Combine(data, id, "saves", "slot1", "save.dat")) == "mhmd-progress",
                 "switching back and forth does not overwrite the imported save");
 
-            Console.WriteLine("Make private");
-            DetachResult det = m.DetachProfile("MothProfile", null);
-            ProfileInfo mothAfter = m.GetProfile("MothProfile");
-            Check(det.Changed && det.Bytes > 0 && mothAfter != null && !mothAfter.IsLinked,
-                "make private detached the linked profile");
-            Check(!Junction.IsJunction(Path.Combine(mothProfile, id)),
-                "title junction was replaced by a real folder");
-            Check(FileUtil.CountReparsePoints(mothProfile) == 0,
-                "private copy contains no junctions");
-            Check(File.ReadAllText(Path.Combine(mothStore, "saves", "slot1", "save.dat")) == "moth-progress",
-                "detaching left the original store untouched");
-            Check(File.ReadAllText(Path.Combine(profiles, "MothProfile", id, "saves", "slot1", "save.dat")) == "moth-progress",
-                "private copy captured the current real file");
-
             m.SetActive("Beta");
 
             Console.WriteLine("Adopting a plain data folder");
@@ -856,6 +842,53 @@ namespace SaveDeck
                   File.ReadAllText(Path.Combine(profiles, "Alpha", id, "settings.ini")) == cloudSettingsContent,
                 "cloud-recreated profile gets its preserved settings.ini back");
 
+            // Delete removes the local AND the cloud copy of a snapshot.
+            BackupInfo localAgain = m.ListBackups("Alpha").Find(delegate(BackupInfo b)
+                { return b.Stamp == cloudInfo.Stamp; });
+            Check(localAgain != null && Directory.Exists(cloudInfo.CloudDir),
+                "setup: recreated snapshot exists locally and in the cloud mirror");
+            string localAgainDir = localAgain.Dir;
+            string mirrorAgainDir = cloudInfo.CloudDir;
+            m.DeleteBackup(localAgain);
+            Check(!Directory.Exists(localAgainDir) && !Directory.Exists(mirrorAgainDir),
+                "deleting a backup removes its local and cloud copies");
+            Check(CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
+                { return !(b.Profile == "Alpha" && b.CloudName == cloudSnapName); }),
+                "deleted snapshot no longer listed from the cloud");
+
+            // A cloud-only snapshot can be deleted too (cloud copy only). CloudEnabled is
+            // off while creating fixtures so BackupProfile does not enqueue async mirrors.
+            cfg.CloudEnabled = false;
+            BackupInfo snapOnly = m.BackupProfile("Alpha", "manual", null);
+            string snapOnlyName = Path.GetFileName(snapOnly.Dir.TrimEnd('\\'));
+            CloudSync.UploadSnapshotLocal(cfg, snapOnly, null);
+            string snapOnlyMirror = Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "Alpha", snapOnlyName);
+            FileUtil.DeleteTreeSafe(snapOnly.Dir);
+            BackupInfo cloudOnlyInfo = m.ListCloudBackups().Find(delegate(BackupInfo b)
+                { return b.CloudOnly && b.CloudName == snapOnlyName; });
+            Check(cloudOnlyInfo != null && Directory.Exists(snapOnlyMirror),
+                "setup: snapshot is cloud-only after its local copy was removed");
+            m.DeleteBackup(cloudOnlyInfo);
+            Check(!Directory.Exists(snapOnlyMirror),
+                "deleting a cloud-only backup removes the cloud copy");
+
+            // Delete-all for a profile: every local + cloud copy goes, profile untouched.
+            BackupInfo keep1 = m.BackupProfile("Alpha", "manual", null);
+            CloudSync.UploadSnapshotLocal(cfg, keep1, null);
+            BackupInfo keep2 = m.BackupProfile("Alpha", "manual", null);
+            CloudSync.UploadSnapshotLocal(cfg, keep2, null);
+            cfg.CloudEnabled = true;
+            string alphaSaveBefore = File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"));
+            int removedAll = m.DeleteAllBackups("Alpha");
+            Check(removedAll >= 2 && m.ListBackups("Alpha").Count == 0 &&
+                  CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
+                      { return b.Profile != "Alpha"; }) &&
+                  !Directory.Exists(Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "Alpha")),
+                "delete-all removes every local and cloud backup of the profile");
+            Check(Directory.Exists(Path.Combine(profiles, "Alpha")) &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == alphaSaveBefore,
+                "delete-all backups leaves the profile and its saves untouched");
+
             Console.WriteLine("Profile separation (no shared aliases)");
             string nameError;
             Check(!Manager.IsValidProfileName(".hidden", out nameError) &&
@@ -895,7 +928,7 @@ namespace SaveDeck
             try { m.SetActive("SharedAlias"); }
             catch (InvalidOperationException) { switchRefused = true; }
             Check(switchRefused && m.ActiveProfile() != "SharedAlias",
-                "activating a shared alias is refused until it is made private");
+                "activating a shared alias is refused while the names share one folder");
 
             Console.WriteLine("Junction safety");
             string link = Path.Combine(root, "safety-link");

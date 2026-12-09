@@ -592,7 +592,9 @@ namespace SaveDeck
 
             if (Junction.IsJunction(targetTitleDir) || Junction.IsJunction(saves) || Junction.IsJunction(storage))
                 throw new InvalidOperationException(
-                    "This profile's save folder is a link. Use \"Make private\" before restoring a backup.");
+                    "This profile's save folder is a link, so restoring into it would change the " +
+                    "linked folder. Delete the profile and import the folder again (an import " +
+                    "always makes a private copy), then restore.");
 
             bool origSaves = Directory.Exists(saves);
             bool origStorage = Directory.Exists(storage);

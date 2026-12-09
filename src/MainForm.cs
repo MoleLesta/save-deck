@@ -48,7 +48,6 @@ namespace SaveDeck
         private ModernButton duplicateButton;
         private ModernButton renameButton;
         private ModernButton deleteButton;
-        private ModernButton privateButton;
         private ModernButton purgeButton;
         private ProfileListView list;
 
@@ -284,15 +283,13 @@ namespace SaveDeck
             duplicateButton = MakeToolButton(top, "Duplicate", "Duplicate", 248, 66, 98, ButtonKind.Secondary, Theme.Indigo);
             renameButton = MakeToolButton(top, "Rename", "Rename", 352, 66, 96, ButtonKind.Secondary, Theme.Violet);
             deleteButton = MakeToolButton(top, "Delete", "Delete", 454, 66, 80, ButtonKind.Danger, Theme.Red);
-            privateButton = MakeToolButton(top, "Make private", "Make private", 540, 66, 124, ButtonKind.Ghost, Theme.Violet);
-            purgeButton = MakeToolButton(top, "Purge deleted", "Purge deleted", 670, 66, 124, ButtonKind.Ghost, Theme.Amber);
+            purgeButton = MakeToolButton(top, "Purge deleted", "Purge deleted", 540, 66, 124, ButtonKind.Ghost, Theme.Amber);
             purgeButton.Visible = false;
             newButton.Glyph = "\uE710";
             importButton.Glyph = "\uE8B7";
             duplicateButton.Glyph = "\uE8C8";
             renameButton.Glyph = "\uE70F";
             deleteButton.Glyph = "\uE74D";
-            privateButton.Glyph = "\uE72E";
             purgeButton.Glyph = "\uE74D";
 
             list = new ProfileListView();
@@ -448,7 +445,6 @@ namespace SaveDeck
             tips.SetToolTip(duplicateButton, "Copy the selected profile");
             tips.SetToolTip(renameButton, "Rename the selected profile");
             tips.SetToolTip(deleteButton, "Permanently delete the selected profile");
-            tips.SetToolTip(privateButton, "Copy linked files into this profile so it becomes independent");
             tips.SetToolTip(purgeButton, "Permanently remove hidden deleted-profile backups");
         }
 
