@@ -30,6 +30,9 @@ namespace SaveDeck
         private Label cloudStatusLabel;
         private ModernButton cloudSignButton;
         private ModernButton cloudUploadButton;
+        private Label detailTitle;
+        private Label detailInfo;
+        private ToolTip tips;
         private bool loading;
 
         public BackupsDialog(IWin32Window owner, Manager manager, AppConfig config,
@@ -134,7 +137,7 @@ namespace SaveDeck
             Controls.Add(countLabel);
 
             list = new BackupListView();
-            list.SetBounds(24, 192, ClientSize.Width - 48, 318);
+            list.SetBounds(24, 192, 470, 318);
             list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             list.Columns.Add("When", 190);
             list.Columns.Add("Size", 100);
@@ -152,8 +155,43 @@ namespace SaveDeck
 
             backupButton = MakeButton("Back up now", ButtonKind.Primary, Theme.Cyan, 24, 522, 150);
             restoreButton = MakeButton("Restore", ButtonKind.Success, Theme.Green, 182, 522, 120);
-            deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 310, 522, 140);
-            ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 474, 522, 118);
+            deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 182, 522, 140);
+            ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 330, 522, 118);
+            restoreButton.SetBounds(522, 430, 298, 44);
+            restoreButton.Text = "Restore this backup";
+
+            Panel divider = new Panel();
+            divider.BackColor = Theme.BorderSoft;
+            divider.SetBounds(506, 192, 1, 318);
+            Controls.Add(divider);
+
+            detailTitle = new Label();
+            detailTitle.Text = "No backup selected";
+            detailTitle.Font = Theme.H2;
+            detailTitle.ForeColor = Theme.Text;
+            detailTitle.BackColor = Color.Transparent;
+            detailTitle.AutoEllipsis = true;
+            detailTitle.SetBounds(522, 208, 298, 26);
+            Controls.Add(detailTitle);
+
+            detailInfo = new Label();
+            detailInfo.Text = "Select a backup to see its details here.";
+            detailInfo.Font = Theme.Small;
+            detailInfo.ForeColor = Theme.Muted;
+            detailInfo.BackColor = Color.Transparent;
+            detailInfo.SetBounds(522, 244, 298, 170);
+            Controls.Add(detailInfo);
+
+            tips = new ToolTip();
+            tips.InitialDelay = 1200;
+            tips.AutomaticDelay = 1200;
+            tips.ReshowDelay = 300;
+            tips.SetToolTip(cloudSignButton, "Sign in to Google Drive");
+            tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive");
+            tips.SetToolTip(backupButton, "Back up this profile now");
+            tips.SetToolTip(restoreButton, "Restore the selected backup");
+            tips.SetToolTip(deleteButton, "Permanently delete the selected backup");
+            tips.SetToolTip(openButton, "Open the backups folder");
             ModernButton closeButton = MakeButton("Close", ButtonKind.Ghost, Theme.Muted,
                 ClientSize.Width - 24 - 100, 522, 100);
 
@@ -504,8 +542,35 @@ namespace SaveDeck
             RefreshButtons();
         }
 
+        private void UpdateDetail()
+        {
+            if (detailTitle == null || detailInfo == null) return;
+            BackupInfo b = SelectedBackup();
+            if (b == null)
+            {
+                detailTitle.Text = "No backup selected";
+                detailInfo.Text = "Select a backup to see its details here.";
+                return;
+            }
+            detailTitle.Text = b.CreatedText;
+            string cloud = "";
+            if (!string.IsNullOrEmpty(config.CloudDrivePath))
+            {
+                string dest = Path.Combine(config.CloudDrivePath, CloudSync.RootFolderName,
+                    SaveBackups.SafeName(profileName), Path.GetFileName(b.Dir.TrimEnd('\\')));
+                cloud = File.Exists(Path.Combine(dest, SaveBackups.MetaName))
+                    ? "Uploaded to Google Drive"
+                    : "Not uploaded yet";
+            }
+            detailInfo.Text = b.SizeText + "  •  " + b.Files + (b.Files == 1 ? " file" : " files") +
+                              "\r\n\r\nFolder\r\n" + Path.GetFileName(b.Dir) +
+                              (cloud.Length > 0 ? "\r\n\r\nCloud\r\n" + cloud : "") +
+                              "\r\n\r\n" + b.Dir;
+        }
+
         private void RefreshButtons()
         {
+            UpdateDetail();
             bool running = false;
             try { running = ProcessUtil.GameIsRunning(); } catch { }
             bool exists = !string.IsNullOrEmpty(profileName) && manager.HasProfile(profileName);

@@ -13,7 +13,6 @@ namespace SaveDeck
     {
         private static readonly string[] Modes = new string[] { "windowed", "fullscreen" };
         private const int RightColumnWidth = 420;
-        private const int ActiveCardHeight = 320;
         private const int StatusHeight = 44;
 
         private AppConfig config;
@@ -53,7 +52,11 @@ namespace SaveDeck
         private ModernButton purgeButton;
         private ProfileListView list;
 
-        private CardPanel activeCard;
+        private Panel sidebar;
+        private Panel activeDivider;
+        private ModernButton profilesNavButton;
+        private ModernButton launchNavButton;
+        private ToolTip tips;
         private Avatar activeAvatar;
         private Label activeLabel;
         private Label activePathLabel;
@@ -99,7 +102,7 @@ namespace SaveDeck
 
             BuildShell();
             BuildProfilesCard();
-            BuildActiveCard();
+            BuildSidebar();
             BuildLaunchCard();
 
             BuildHeader();
@@ -134,7 +137,7 @@ namespace SaveDeck
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             ClientSize = new Size(1400, 940);
-            MinimumSize = new Size(1040, 700);
+            MinimumSize = new Size(1040, 860);
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
             DoubleBuffered = true;
@@ -291,22 +294,18 @@ namespace SaveDeck
             return b;
         }
 
-        private void BuildActiveCard()
+        // Active-profile summary at the top of the launch panel (same controls,
+        // merged into one coherent panel instead of a separate crowded card).
+        private void BuildActiveSection()
         {
-            activeCard = new CardPanel();
-            activeCard.Accent = Theme.Tint(Theme.Green, 190);
-            activeCard.Padding = new Padding(0);
-            activeCard.SetBounds(700, 100, RightColumnWidth, ActiveCardHeight);
-            Controls.Add(activeCard);
-
-            Label section = MakeSectionLabel("ACTIVE PROFILE", 18, 12);
-            activeCard.Controls.Add(section);
+            Label section = MakeSectionLabel("ACTIVE PROFILE", 20, 16);
+            launchCard.Controls.Add(section);
 
             activeAvatar = new Avatar();
             activeAvatar.Text = "?";
             activeAvatar.Accent = Theme.Cyan;
             activeAvatar.SetBounds(18, 36, 64, 64);
-            activeCard.Controls.Add(activeAvatar);
+            launchCard.Controls.Add(activeAvatar);
 
             activeLabel = new Label();
             activeLabel.Text = "No active profile";
@@ -315,7 +314,7 @@ namespace SaveDeck
             activeLabel.BackColor = Color.Transparent;
             activeLabel.AutoEllipsis = true;
             activeLabel.SetBounds(98, 38, 320, 30);
-            activeCard.Controls.Add(activeLabel);
+            launchCard.Controls.Add(activeLabel);
 
             activePathLabel = new Label();
             activePathLabel.Text = "Choose a profile and press Use selected.";
@@ -324,22 +323,22 @@ namespace SaveDeck
             activePathLabel.BackColor = Color.Transparent;
             activePathLabel.AutoEllipsis = true;
             activePathLabel.SetBounds(98, 70, 320, 32);
-            activeCard.Controls.Add(activePathLabel);
+            launchCard.Controls.Add(activePathLabel);
 
             activeStatePill = new Pill();
             activeStatePill.SetState("NOT LINKED", Theme.Amber, Theme.Tint(Theme.Amber, 22), Theme.Amber);
             activeStatePill.SetBounds(18, 118, 120, 26);
-            activeCard.Controls.Add(activeStatePill);
+            launchCard.Controls.Add(activeStatePill);
 
             savesPill = new Pill();
             savesPill.SetState("SAVES -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
             savesPill.SetBounds(18, 154, 150, 26);
-            activeCard.Controls.Add(savesPill);
+            launchCard.Controls.Add(savesPill);
 
             storagePill = new Pill();
             storagePill.SetState("STORAGE -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
             storagePill.SetBounds(176, 154, 208, 26);
-            activeCard.Controls.Add(storagePill);
+            launchCard.Controls.Add(storagePill);
 
             activeSizeLabel = new Label();
             activeSizeLabel.Text = "";
@@ -348,7 +347,7 @@ namespace SaveDeck
             activeSizeLabel.BackColor = Color.Transparent;
             activeSizeLabel.AutoEllipsis = true;
             activeSizeLabel.SetBounds(18, 168, 364, 34);
-            activeCard.Controls.Add(activeSizeLabel);
+            launchCard.Controls.Add(activeSizeLabel);
 
             activeHint = new Label();
             activeHint.Text = "Switching repoints the runner data folder. Close the game first.";
@@ -356,29 +355,77 @@ namespace SaveDeck
             activeHint.ForeColor = Theme.Faint;
             activeHint.BackColor = Color.Transparent;
             activeHint.SetBounds(18, 206, 364, 18);
-            activeCard.Controls.Add(activeHint);
+            launchCard.Controls.Add(activeHint);
 
             setActiveButton = new ModernButton();
             setActiveButton.Text = "Use selected profile";
             setActiveButton.Kind = ButtonKind.Primary;
             setActiveButton.Accent = Theme.Green;
             setActiveButton.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
-            activeCard.Controls.Add(setActiveButton);
+            launchCard.Controls.Add(setActiveButton);
 
             openDataButton = new ModernButton();
             openDataButton.Text = "Open active save folder";
             openDataButton.Kind = ButtonKind.Ghost;
             openDataButton.Glyph = "\uE8B7";
             openDataButton.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
-            activeCard.Controls.Add(openDataButton);
+            launchCard.Controls.Add(openDataButton);
 
-            backupsButton = new ModernButton();
-            backupsButton.Text = "Backups";
-            backupsButton.Kind = ButtonKind.Ghost;
-            backupsButton.Font = Theme.SmallBold;
-            backupsButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            activeCard.Controls.Add(backupsButton);
-            backupsButton.BringToFront();
+            activeDivider = new Panel();
+            activeDivider.BackColor = Theme.BorderSoft;
+            activeDivider.SetBounds(20, 344, 384, 1);
+            activeDivider.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            launchCard.Controls.Add(activeDivider);
+
+            if (tips != null)
+            {
+                tips.SetToolTip(setActiveButton, "Use the selected profile");
+                tips.SetToolTip(openDataButton, "Open the active profile folder");
+            }
+        }
+
+        private void BuildSidebar()
+        {
+            sidebar = new Panel();
+            sidebar.BackColor = Theme.CardAlt;
+            sidebar.SetBounds(0, 122, 104, 600);
+            Controls.Add(sidebar);
+
+            profilesNavButton = MakeSideButton("Profiles", "\uE77B", 16);
+            backupsButton = MakeSideButton("Backups", "\uE81C", 96);
+            backupsButton.Kind = ButtonKind.Primary;
+            backupsButton.Accent = Theme.Cyan;
+            launchNavButton = MakeSideButton("Launch", "\uE768", 176);
+
+            profilesNavButton.Click += delegate { try { list.Focus(); } catch { } };
+            launchNavButton.Click += delegate { try { launchButton.Focus(); } catch { } };
+
+            tips = new ToolTip();
+            tips.InitialDelay = 1200;
+            tips.AutomaticDelay = 1200;
+            tips.ReshowDelay = 300;
+            tips.SetToolTip(profilesNavButton, "Profiles - choose who is playing");
+            tips.SetToolTip(backupsButton, "Backups - restore or upload your copies");
+            tips.SetToolTip(launchNavButton, "Launch - scroll to the launch button");
+            tips.SetToolTip(newButton, "Create a new empty profile");
+            tips.SetToolTip(importButton, "Import a save folder into a new profile");
+            tips.SetToolTip(duplicateButton, "Copy the selected profile");
+            tips.SetToolTip(renameButton, "Rename the selected profile");
+            tips.SetToolTip(deleteButton, "Permanently delete the selected profile");
+            tips.SetToolTip(privateButton, "Copy linked files into this profile so it becomes independent");
+            tips.SetToolTip(purgeButton, "Remove hidden deleted profiles for good");
+        }
+
+        private ModernButton MakeSideButton(string text, string glyph, int y)
+        {
+            ModernButton b = new ModernButton();
+            b.Text = text;
+            b.Glyph = glyph;
+            b.Font = Theme.SmallBold;
+            b.SetBounds(12, y, 80, 56);
+            b.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            sidebar.Controls.Add(b);
+            return b;
         }
 
         private void BuildLaunchCard()
@@ -388,6 +435,8 @@ namespace SaveDeck
             launchCard.Padding = new Padding(0);
             launchCard.SetBounds(700, 426, RightColumnWidth, 290);
             Controls.Add(launchCard);
+
+            BuildActiveSection();
 
             Label title = MakeSectionLabel("LAUNCH", 18, 12);
             launchTitle = title;
@@ -460,6 +509,9 @@ namespace SaveDeck
             launchCard.Controls.Add(mapMouseToggle);
 
             launchTip = new ToolTip();
+            launchTip.InitialDelay = 1200;
+            launchTip.AutomaticDelay = 1200;
+            launchTip.ReshowDelay = 300;
             launchTip.SetToolTip(frameGenSeg,
                 "DLSS Frame Generation (NVIDIA RTX 40/50). Needs DLSS upscaling.\n" +
                 "x2 is the safest default. x3/x4 need the MFG unlocker/runtime.\n" +
@@ -568,43 +620,68 @@ namespace SaveDeck
             int bodyBottom = h - StatusHeight - 60;
 
             statusBar.SetBounds(0, h - StatusHeight, w, StatusHeight);
-            profilesCard.SetBounds(24, bodyTop, Math.Max(520, rightX - 20 - 24), bodyBottom - bodyTop);
-            activeCard.SetBounds(rightX, bodyTop, RightColumnWidth, ActiveCardHeight);
+            if (sidebar != null) sidebar.SetBounds(0, bodyTop, 104, bodyBottom - bodyTop);
+            profilesCard.SetBounds(120, bodyTop, Math.Max(480, rightX - 16 - 120), bodyBottom - bodyTop);
 
-            int launchY = bodyTop + ActiveCardHeight + 14;
-            int launchH = Math.Max(180, bodyBottom - launchY);
-            launchCard.SetBounds(rightX, launchY, RightColumnWidth, launchH);
+            int launchH = Math.Max(180, bodyBottom - bodyTop);
+            launchCard.SetBounds(rightX, bodyTop, RightColumnWidth, launchH);
 
-            int iw = RightColumnWidth - 36;
-            activeAvatar.SetBounds(18, 36, 64, 64);
-            activeLabel.SetBounds(98, 42, iw - 80, 30);
-            activePathLabel.SetBounds(98, 74, iw - 80, 32);
-            activeSizeLabel.SetBounds(18, 188, iw, 34);
-            activeHint.SetBounds(18, 226, iw, 18);
-            setActiveButton.SetBounds(18, ActiveCardHeight - 76, iw, 38);
-            openDataButton.SetBounds(18, ActiveCardHeight - 38, iw, 32);
-            backupsButton.SetBounds(RightColumnWidth - 18 - 96, 10, 96, 26);
+            int iw = RightColumnWidth - 40;
+            bool compact = launchH < 700;
+            if (compact)
+            {
+                activeAvatar.SetBounds(20, 40, 48, 48);
+                activeLabel.SetBounds(80, 42, iw - 60, 26);
+                activePathLabel.SetBounds(80, 70, iw - 60, 28);
+                activeStatePill.SetBounds(20, 104, 120, 24);
+                savesPill.SetBounds(20, 130, 150, 24);
+                storagePill.SetBounds(176, 130, 208, 24);
+                activeSizeLabel.SetBounds(20, 160, iw, 34);
+                activeHint.Visible = false;
+                setActiveButton.SetBounds(20, 200, iw, 36);
+                openDataButton.SetBounds(20, 240, iw, 30);
+                if (activeDivider != null) activeDivider.SetBounds(20, 276, iw, 1);
+            }
+            else
+            {
+                activeAvatar.SetBounds(20, 42, 64, 64);
+                activeLabel.SetBounds(100, 44, iw - 80, 30);
+                activePathLabel.SetBounds(100, 76, iw - 80, 32);
+                activeStatePill.SetBounds(20, 118, 120, 26);
+                savesPill.SetBounds(20, 154, 150, 26);
+                storagePill.SetBounds(176, 154, 208, 26);
+                activeSizeLabel.SetBounds(20, 188, iw, 34);
+                activeHint.Visible = true;
+                activeHint.SetBounds(20, 226, iw, 18);
+                setActiveButton.SetBounds(20, 252, iw, 40);
+                openDataButton.SetBounds(20, 298, iw, 34);
+                if (activeDivider != null) activeDivider.SetBounds(20, 344, iw, 1);
+            }
+            if (profilesNavButton != null) profilesNavButton.SetBounds(12, 16, 80, 56);
+            if (backupsButton != null) backupsButton.SetBounds(12, 96, 80, 56);
+            if (launchNavButton != null) launchNavButton.SetBounds(12, 176, 80, 56);
 
-            int lw = RightColumnWidth - 36;
-            bool compact = launchH < 360;
-            launchTitle.SetBounds(18, compact ? 6 : 12, 220, 18);
-            consoleFieldLabel.SetBounds(18, compact ? 24 : 34, 240, compact ? 16 : 18);
-            consoleSeg.SetBounds(18, compact ? 40 : 54, lw, compact ? 24 : 34);
-            displayFieldLabel.SetBounds(18, compact ? 68 : 96, 240, compact ? 16 : 18);
-            displaySeg.SetBounds(18, compact ? 84 : 116, lw, compact ? 24 : 34);
-            frameGenFieldLabel.SetBounds(18, compact ? 112 : 158, 240, compact ? 16 : 18);
-            frameGenSeg.SetBounds(18, compact ? 128 : 176, lw, compact ? 24 : 34);
-            frameGenStatusLabel.SetBounds(18, compact ? 154 : 214, lw, 16);
-            fpsCapFieldLabel.SetBounds(18, compact ? 176 : 234, 150, compact ? 16 : 18);
-            fpsCapSelect.SetBounds(18 + lw - 160, compact ? 172 : 228, 160, compact ? 28 : 34);
-            int toggleY = compact ? 206 : 268;
-            int toggleH = compact ? 24 : 32;
+            int lw = iw;
+            int ly = compact ? 288 : 352;
+            int segH = compact ? 28 : 30;
+            launchTitle.SetBounds(20, ly, 220, 18);
+            consoleFieldLabel.SetBounds(20, ly + 22, 240, 18);
+            consoleSeg.SetBounds(20, ly + 42, lw, segH);
+            displayFieldLabel.SetBounds(20, ly + 82, 240, 18);
+            displaySeg.SetBounds(20, ly + 102, lw, segH);
+            frameGenFieldLabel.SetBounds(20, ly + 142, 240, 18);
+            frameGenSeg.SetBounds(20, ly + 162, lw, segH);
+            frameGenStatusLabel.SetBounds(20, ly + 196, lw, 16);
+            fpsCapFieldLabel.SetBounds(20, ly + 222, 150, 18);
+            fpsCapSelect.SetBounds(20 + lw - 160, ly + 216, 160, compact ? 30 : 32);
+            int toggleY = ly + (compact ? 252 : 256);
+            int toggleH = compact ? 28 : 30;
             int toggleW = (lw - 8) / 2;
-            fpsToggle.SetBounds(18, toggleY, toggleW, toggleH);
-            mapMouseToggle.SetBounds(18 + toggleW + 8, toggleY, toggleW, toggleH);
-            launchHint.SetBounds(18, compact ? 234 : 306, lw, 18);
+            fpsToggle.SetBounds(20, toggleY, toggleW, toggleH);
+            mapMouseToggle.SetBounds(20 + toggleW + 8, toggleY, toggleW, toggleH);
+            launchHint.SetBounds(20, ly + 290, lw, 18);
             launchHint.Visible = !compact;
-            launchButton.SetBounds(18, launchH - (compact ? 44 : 52), lw, compact ? 36 : 44);
+            launchButton.SetBounds(20, launchH - (compact ? 48 : 52), lw, compact ? 40 : 44);
 
             LayoutHeader();
             LayoutRunnerRow(h);
@@ -613,7 +690,7 @@ namespace SaveDeck
         private void LayoutRunnerRow(int h)
         {
             if (runnerRow == null) return;
-            runnerRow.SetBounds(24, h - StatusHeight - 48, Math.Max(300, profilesCard.Width), 42);
+            runnerRow.SetBounds(120, h - StatusHeight - 48, Math.Max(300, profilesCard.Width), 42);
             if (runnerRow.Controls.Count < 4) return;
             Control label = runnerRow.Controls[0];
             Control box = runnerRow.Controls[1];
