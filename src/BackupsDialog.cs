@@ -45,9 +45,18 @@ namespace SaveDeck
         public void ShowForProfile(string name)
         {
             if (!string.IsNullOrEmpty(name)) profileName = name;
+            // A profile rename since the listing was cached (done on the Profiles
+            // page while this page was hidden): drop the stale cache so the
+            // refetch heals the journal instead of listing the old name as a
+            // phantom cloud-only profile. BuildProfileStatuses also re-labels
+            // from the journal, so the display is correct even mid-refetch.
+            if (cloudBackupsCache != null &&
+                CloudSync.RenameJournalAffects(cloudBackupsCache, manager.BackupRoot))
+                cloudBackupsCache = null;
             cheapFingerprint = ""; // force the rebuild RefreshCloudUi would otherwise skip
             RefreshCloudUi();
             RefreshButtons();
+            EnsureOAuthCloudList();
         }
 
         protected override void OnVisibleChanged(EventArgs e)
@@ -504,6 +513,21 @@ namespace SaveDeck
                     : (CloudConnected() ? (cloudBackupsCache ?? new List<BackupInfo>()) : new List<BackupInfo>());
             }
             catch { }
+            // A rename since the OAuth listing was cached leaves entries under the
+            // old name; re-label them to the current identity so the old name never
+            // appears as a phantom "cloud only" profile.
+            List<string> currentNames = new List<string>();
+            foreach (ProfileInfo pi in live)
+                if (pi != null && !string.IsNullOrEmpty(pi.Name)) currentNames.Add(pi.Name);
+            try
+            {
+                string snapshotsRootNow = SaveBackups.SnapshotsRoot(manager.BackupRoot);
+                if (Directory.Exists(snapshotsRootNow))
+                    foreach (string dirNow in Directory.GetDirectories(snapshotsRootNow))
+                        currentNames.Add(Path.GetFileName(dirNow));
+            }
+            catch { }
+            CloudSync.ApplyRenameJournal(cloudAll, manager.BackupRoot, currentNames);
             Dictionary<string, List<BackupInfo>> cloudByProfile =
                 new Dictionary<string, List<BackupInfo>>(StringComparer.OrdinalIgnoreCase);
             foreach (BackupInfo info in cloudAll)
@@ -1473,6 +1497,11 @@ namespace SaveDeck
             {
                 RefreshCloudUi();
                 CloudSync.EnqueueExternalSync(config, manager.BackupRoot);
+                // Folder/profile names changed (e.g. a rename on the Profiles tab):
+                // the cached OAuth listing predates the change — drop it so the
+                // refetch below (a managing listing) heals and re-labels correctly
+                // instead of showing the old name as a phantom cloud-only entry.
+                cloudBackupsCache = null;
             }
             RefreshExternalUi(); // drive plugged/unplugged detection is cheap and fingerprint-independent
             if (CloudSync.IsSignedIn(config) && cloudBackupsCache == null && !cloudFetchBusy)

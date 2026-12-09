@@ -768,16 +768,31 @@ namespace SaveDeck
             }
 
             string stamp = SaveBackups.Fingerprint(pi.TitleDir);
+            BackupInfo latest = SaveBackups.Latest(BackupRoot, name);
             // Deleted-backup tombstone: the user deliberately deleted this exact save
             // content, so no automatic path (startup, idle, after game, before
             // switch/delete) may resurrect it. Changed saves (new fingerprint) and
             // manual backups are unaffected.
+            // Exception — retained snapshot: when a complete local "latest" with this
+            // exact stamp already exists, the content was KEPT, not resurrected (a
+            // duplicate renamed onto a name whose earlier incarnation tombstoned the
+            // identical content; a manually restored snapshot folder). The tombstone
+            // is stale then: clear it so cloud/external syncs treat the retained
+            // snapshot consistently instead of deleting/skipping its other copies.
+            // A deliberately deleted backup has no local latest, so it stays deleted.
             if (SaveBackups.IsDeletedSuppressed(BackupRoot, name, stamp))
             {
-                attempt.Skipped = true;
-                return attempt;
+                if (latest != null && latest.IsLatest && latest.Complete &&
+                    latest.Stamp.Length > 0 && latest.Stamp == stamp)
+                {
+                    SaveBackups.ClearDeleted(BackupRoot, name);
+                }
+                else
+                {
+                    attempt.Skipped = true;
+                    return attempt;
+                }
             }
-            BackupInfo latest = SaveBackups.Latest(BackupRoot, name);
             // An unchanged save normally skips the copy — except when the stored
             // snapshot is still legacy format 1: refreshing it once upgrades years
             // of stored backups to the integrity-manifest format without waiting
@@ -1661,6 +1676,7 @@ namespace SaveDeck
                 string dstDir = SaveBackups.ProfileRoot(root, newName);
                 bool caseOnly = string.Equals(SaveBackups.SafeName(oldName),
                     SaveBackups.SafeName(newName), StringComparison.OrdinalIgnoreCase);
+                bool localMoved = false;
 
                 if (caseOnly)
                 {
@@ -1672,6 +1688,7 @@ namespace SaveDeck
                     if (!Directory.Exists(dstDir))
                     {
                         Directory.Move(srcDir, dstDir);
+                        localMoved = true;
                         RewriteSnapshotProfileNames(dstDir, newName);
                     }
                     else if (SaveBackups.List(root, newName).Count == 0)
@@ -1682,6 +1699,7 @@ namespace SaveDeck
                         if (!Directory.Exists(dstDir))
                         {
                             Directory.Move(srcDir, dstDir);
+                            localMoved = true;
                             RewriteSnapshotProfileNames(dstDir, newName);
                         }
                     }
@@ -1689,6 +1707,19 @@ namespace SaveDeck
                     // name was used before): never merge or overwrite — the source
                     // stays under the old name and the journal keeps the link visible
                     // to the cloud heal instead of silently mixing identities.
+                }
+                // Retained-copy rename onto a tombstoned name: when the moved local
+                // store's latest is exactly the content the new name tombstoned (the
+                // earlier incarnation of this name deleted the identical saves), the
+                // tombstone is stale — the snapshot was kept in every store. Clear it
+                // so external/cloud syncs stop deleting/skipping the retained copies.
+                if (localMoved)
+                {
+                    BackupInfo movedLatest = SaveBackups.Latest(root, newName);
+                    string tomb = SaveBackups.DeletedStamp(root, newName);
+                    if (movedLatest != null && tomb.Length > 0 &&
+                        string.Equals(movedLatest.Stamp, tomb, StringComparison.Ordinal))
+                        SaveBackups.ClearDeleted(root, newName);
                 }
             }
             catch { }

@@ -1614,9 +1614,15 @@ namespace SaveDeck
 
             foreach (KeyValuePair<string, string> entry in local)
             {
-                // Deleted-backup tombstone: a snapshot whose exact content the user
-                // deleted must not be mirrored anywhere, even if a stale local copy
-                // is still on disk. Remove any mirror copy and move on.
+                // Deleted-backup tombstone vs. retained local snapshot: a deliberately
+                // deleted backup has no local copy, so it never appears in this map
+                // (and any mirror-only copy is removed below). When a local "latest"
+                // DOES exist with a tombstoned stamp, the content was retained — a
+                // duplicate renamed onto a name whose earlier incarnation deleted the
+                // identical saves, or a manually restored snapshot folder. The
+                // tombstone is stale: clear it and mirror the retained snapshot like
+                // any other, instead of deleting its external copy while the local
+                // and cloud copies stay.
                 string[] keyParts = entry.Key.Split('\\');
                 if (keyParts.Length == 2 &&
                     string.Equals(keyParts[1], SaveBackups.LatestName, StringComparison.OrdinalIgnoreCase))
@@ -1624,11 +1630,7 @@ namespace SaveDeck
                     BackupInfo localInfo = SaveBackups.Read(entry.Value);
                     if (localInfo != null && SaveBackups.IsDeletedSuppressed(
                             backupRoot, keyParts[0], localInfo.Stamp))
-                    {
-                        string staleDest = Path.Combine(mirrorSnapshots, entry.Key);
-                        try { FileUtil.DeleteTreeSafe(staleDest); } catch { }
-                        continue;
-                    }
+                        SaveBackups.ClearDeleted(backupRoot, keyParts[0]);
                 }
                 string existingDir;
                 if (existing.TryGetValue(entry.Key, out existingDir) &&
@@ -1876,6 +1878,71 @@ namespace SaveDeck
                     body, "application/json");
             }
             catch (Exception ex) { LogCloud(ex); }
+        }
+
+        /// <summary>
+        /// Re-labels cloud-list entries that were fetched BEFORE a profile rename
+        /// (the OAuth listing is cached for the Backups page's lifetime): an entry
+        /// still carrying the old name is the same snapshot under its new identity,
+        /// not a second "cloud-only" profile. Applied only when the old name no
+        /// longer exists live/locally and the resolved name does (a reused old
+        /// name keeps its own entries). Display identity only — the next managing
+        /// listing still heals the actual Drive folder and clears the journal.
+        /// </summary>
+        public static void ApplyRenameJournal(List<BackupInfo> cloud, string backupRoot,
+            IEnumerable<string> currentNames)
+        {
+            if (cloud == null || cloud.Count == 0 || string.IsNullOrEmpty(backupRoot)) return;
+            try
+            {
+                Dictionary<string, string> journal = SaveBackups.RenameMap(backupRoot);
+                if (journal.Count == 0) return;
+                HashSet<string> current = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (currentNames != null)
+                {
+                    foreach (string n in currentNames)
+                    {
+                        if (string.IsNullOrEmpty(n)) continue;
+                        current.Add(n.Trim());
+                        current.Add(SaveBackups.SafeName(n));
+                    }
+                }
+                foreach (BackupInfo info in cloud)
+                {
+                    if (info == null || string.IsNullOrEmpty(info.Profile)) continue;
+                    string resolved = SaveBackups.ResolveRename(journal, info.Profile);
+                    if (resolved.Length == 0 ||
+                        string.Equals(resolved, info.Profile, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (current.Contains(info.Profile.Trim()) ||
+                        current.Contains(SaveBackups.SafeName(info.Profile))) continue;
+                    if (!current.Contains(resolved.Trim()) &&
+                        !current.Contains(SaveBackups.SafeName(resolved))) continue;
+                    info.Profile = resolved;
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>True when the rename journal would re-label any entry of this
+        /// (possibly cached) cloud listing — i.e. the cache predates a rename.</summary>
+        public static bool RenameJournalAffects(List<BackupInfo> cloud, string backupRoot)
+        {
+            if (cloud == null || cloud.Count == 0 || string.IsNullOrEmpty(backupRoot)) return false;
+            try
+            {
+                Dictionary<string, string> journal = SaveBackups.RenameMap(backupRoot);
+                if (journal.Count == 0) return false;
+                foreach (BackupInfo info in cloud)
+                {
+                    if (info == null || string.IsNullOrEmpty(info.Profile)) continue;
+                    string resolved = SaveBackups.ResolveRename(journal, info.Profile);
+                    if (resolved.Length > 0 &&
+                        !string.Equals(resolved, info.Profile, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         private static void DownloadFolder(AppConfig cfg, string folderId, string destDir,

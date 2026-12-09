@@ -1407,6 +1407,94 @@ namespace SaveDeck
                   !Directory.Exists(Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "DupCopy")),
                 "delete-all removes the duplicate profile and its cloud folder");
 
+            // --- Rename onto a tombstoned name: the retained copy must survive in
+            // every store (external mirror included), with no phantom cloud entry.
+            Console.WriteLine("Rename tombstone collision");
+            string extMirror2 = Path.Combine(root, "usb2", "SaveDeck Backups");
+            Directory.CreateDirectory(Path.Combine(extMirror2, "snapshots"));
+            cfg.CloudEnabled = false;
+
+            // Existing-state heal: retained local latest + matching tombstone is
+            // mirrored and the stale tombstone cleared (not mirror-deleted).
+            Write(Path.Combine(profiles, "HealTomb", id, "saves", "slot1", "save.dat"), "heal-content");
+            BackupInfo healB = m.BackupProfile("HealTomb", "manual", null);
+            cfg.ExternalMirrorPath = extMirror2;
+            CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            string healExtDir = Path.Combine(extMirror2, "snapshots", "HealTomb", "latest");
+            Check(Directory.Exists(healExtDir), "setup: external copy exists before the stale tombstone");
+            SaveBackups.RecordDeleted(cfg.BackupDir, "HealTomb", healB.Stamp);
+            CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            Check(Directory.Exists(healExtDir) &&
+                  SaveBackups.DeletedStamp(cfg.BackupDir, "HealTomb").Length == 0,
+                "external sync keeps a retained local snapshot and clears its stale tombstone");
+            m.DeleteAllBackups("HealTomb");
+            cfg.ExternalMirrorPath = "";
+
+            // Auto-backup gate heal: retained identical latest clears the stale
+            // tombstone without making a new snapshot (deliberate deletions have
+            // no local latest, so they stay suppressed).
+            Write(Path.Combine(profiles, "HealAuto", id, "saves", "slot1", "save.dat"), "heal-auto-content");
+            BackupInfo healAutoB = m.BackupProfile("HealAuto", "manual", null);
+            SaveBackups.RecordDeleted(cfg.BackupDir, "HealAuto", healAutoB.Stamp);
+            BackupAttempt healAuto = m.AutoBackup("HealAuto", "startup", null);
+            Check(healAuto.Backup == null && healAuto.Skipped &&
+                  SaveBackups.DeletedStamp(cfg.BackupDir, "HealAuto").Length == 0 &&
+                  m.ListBackups("HealAuto").Count == 1,
+                "auto-backup clears a stale tombstone when the identical latest was retained");
+            m.DeleteAllBackups("HealAuto");
+
+            // Full collision: duplicate, delete the original's backup (tombstones
+            // the shared stamp under the original name), then rename the retained
+            // copy onto that name. Every store must keep the snapshot.
+            Write(Path.Combine(profiles, "BaseTomb", id, "saves", "slot1", "save.dat"), "tomb-content");
+            Write(Path.Combine(profiles, "BaseTomb", id, "storage", "blob.dat"), "tomb-storage");
+            BackupInfo baseB = m.BackupProfile("BaseTomb", "manual", null);
+            m.DuplicateProfile("BaseTomb", "CopyTomb", null);
+            BackupInfo copyB2 = m.BackupProfile("CopyTomb", "manual", null);
+            cfg.ExternalMirrorPath = extMirror2;
+            CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            Check(Directory.Exists(Path.Combine(extMirror2, "snapshots", "CopyTomb", "latest")) &&
+                  Directory.Exists(Path.Combine(extMirror2, "snapshots", "BaseTomb", "latest")),
+                "setup: both incarnations mirrored externally");
+            cfg.ExternalMirrorPath = "";
+            m.DeleteBackup(baseB);
+            Check(m.GetProfile("BaseTomb") == null &&
+                  SaveBackups.DeletedStamp(cfg.BackupDir, "BaseTomb") == baseB.Stamp &&
+                  m.GetProfile("CopyTomb") != null,
+                "setup: original deleted and tombstoned, retained copy untouched");
+            cfg.ExternalMirrorPath = extMirror2;
+            m.RenameProfile("CopyTomb", "BaseTomb");
+            Check(m.GetProfile("BaseTomb") != null &&
+                  SaveBackups.DeletedStamp(cfg.BackupDir, "BaseTomb").Length == 0,
+                "renaming the retained copy onto the tombstoned name clears the stale tombstone");
+            CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            Check(File.ReadAllText(Path.Combine(extMirror2, "snapshots", "BaseTomb", "latest", "saves", "slot1", "save.dat")) == "tomb-content" &&
+                  !Directory.Exists(Path.Combine(extMirror2, "snapshots", "CopyTomb")),
+                "external mirror follows the rename and keeps the retained snapshot (no phantom old name)");
+
+            // Phantom-entry fix at the listing layer: a cached entry fetched under
+            // the old name re-labels to the renamed profile.
+            SaveBackups.RecordRename(cfg.BackupDir, "CopyTomb", "BaseTomb");
+            BackupInfo staleCloud = new BackupInfo();
+            staleCloud.Profile = "CopyTomb";
+            staleCloud.CloudName = "latest";
+            staleCloud.Stamp = copyB2.Stamp;
+            List<BackupInfo> staleList = new List<BackupInfo> { staleCloud };
+            Check(CloudSync.RenameJournalAffects(staleList, cfg.BackupDir),
+                "journal-affect detection flags a pre-rename cached cloud listing");
+            CloudSync.ApplyRenameJournal(staleList, cfg.BackupDir, new string[] { "BaseTomb", "Alpha" });
+            Check(staleCloud.Profile == "BaseTomb",
+                "cached cloud entry under the old name re-labels to the renamed profile");
+            BackupInfo reusedCloud = new BackupInfo();
+            reusedCloud.Profile = "CopyTomb";
+            List<BackupInfo> reusedList = new List<BackupInfo> { reusedCloud };
+            CloudSync.ApplyRenameJournal(reusedList, cfg.BackupDir, new string[] { "CopyTomb", "BaseTomb" });
+            Check(reusedCloud.Profile == "CopyTomb",
+                "cloud entry is not re-labeled when the old name is a current profile again");
+            SaveBackups.ClearRename(cfg.BackupDir, "CopyTomb");
+            cfg.ExternalMirrorPath = "";
+            m.DeleteAllBackups("BaseTomb");
+
             string sharedDir = Path.Combine(profiles, "SharedAlias", id);
             Directory.CreateDirectory(sharedDir);
             Write(Path.Combine(sharedDir, "storage", "blob.dat"), "alias-storage");
