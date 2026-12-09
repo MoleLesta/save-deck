@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -17,19 +18,25 @@ namespace SaveDeck
         private readonly Action afterChange;
         private string profileName;
 
-        private TreeView tree;
+        private BackupTreeListView list;
         private Label subtitleLabel;
         private Label statusLabel;
         private Label pathLabel;
         private Label countLabel;
-        private TreeNode dblClickNode;
-        private bool dblClickWasExpanded;
+        private Pill cloudStatusPill;
+        private readonly List<string> expandedProfiles = new List<string>();
+        private bool expansionInitialized;
         private bool rebuildingTree;
+        private System.Windows.Forms.Timer liveTimer;
+        private string liveFingerprint = "";
+        private string driveFolderAtOpen;
+        private bool userDisconnected;
+        private bool operationBusy;
+        private bool lastLiveGameRunning;
         private ToggleSwitch autoToggle;
         private ModernButton backupButton;
         private ModernButton restoreButton;
         private ModernButton deleteButton;
-        private Label cloudStatusLabel;
         private ModernButton cloudSignButton;
         private ModernButton cloudUploadButton;
         private Label detailTitle;
@@ -114,13 +121,12 @@ namespace SaveDeck
             cloudSignButton.Click += delegate { CloudSignInOut(); };
             cloudUploadButton.Click += delegate { CloudUploadAll(); };
 
-            cloudStatusLabel = new Label();
-            cloudStatusLabel.Font = Theme.Small;
-            cloudStatusLabel.ForeColor = Theme.Faint;
-            cloudStatusLabel.BackColor = Color.Transparent;
-            cloudStatusLabel.AutoEllipsis = true;
-            cloudStatusLabel.SetBounds(24, 164, ClientSize.Width - 48, 18);
-            Controls.Add(cloudStatusLabel);
+            cloudStatusPill = new Pill();
+            cloudStatusPill.SetState("Google Drive: not connected", Theme.Amber,
+                Theme.Tint(Theme.Amber, 22), Theme.Amber);
+            cloudStatusPill.SetBounds(24, 160, ClientSize.Width - 48, 26);
+            cloudStatusPill.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            Controls.Add(cloudStatusPill);
 
             countLabel = new Label();
             countLabel.Text = "0 backups";
@@ -131,57 +137,39 @@ namespace SaveDeck
             countLabel.SetBounds(ClientSize.Width - 24 - 210, 132, 210, 20);
             Controls.Add(countLabel);
 
-            tree = new TreeView();
-            tree.SetBounds(24, 192, 470, 318);
-            tree.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
-            tree.BackColor = Theme.Card;
-            tree.ForeColor = Theme.Text;
-            tree.Font = Theme.Body;
-            tree.BorderStyle = BorderStyle.None;
-            tree.ShowLines = true;
-            tree.ShowRootLines = true;
-            tree.ShowPlusMinus = true;
-            tree.FullRowSelect = true;
-            tree.HotTracking = false;
-            tree.Indent = 20;
-            tree.ItemHeight = 27;
-            tree.AfterSelect += delegate { OnTreeSelection(); };
-            tree.MouseDown += delegate(object sender, MouseEventArgs e)
+            CardPanel listCard = new CardPanel();
+            listCard.SetBounds(24, 192, 470, 318);
+            listCard.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            Controls.Add(listCard);
+
+            list = new BackupTreeListView();
+            list.SetBounds(32, 200, 454, 302);
+            list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            list.Columns.Add("", 430);
+            list.Resize += delegate
             {
-                if (e.Clicks == 2)
-                {
-                    dblClickNode = tree.GetNodeAt(e.Location);
-                    dblClickWasExpanded = dblClickNode != null && dblClickNode.IsExpanded;
-                }
+                // Reserve room for the vertical scrollbar so no horizontal one appears.
+                if (list.Columns.Count > 0)
+                    list.Columns[0].Width = Math.Max(60,
+                        list.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
             };
-            tree.MouseDoubleClick += delegate(object sender, MouseEventArgs e)
-            {
-                TreeNode node = tree.GetNodeAt(e.Location);
-                if (node == null) return;
-                if (node.Tag is BackupInfo)
-                {
-                    RestoreSelected();
-                    return;
-                }
-                if (node.Parent != null || !(node.Tag is ProfileStatus)) return;
-                // The native control may already have toggled on double-click; only
-                // toggle manually when it did not, so the gesture always works once.
-                if (object.ReferenceEquals(node, dblClickNode) && node.IsExpanded != dblClickWasExpanded) return;
-                if (node.IsExpanded) node.Collapse(); else node.Expand();
-            };
-            Controls.Add(tree);
+            list.SelectedIndexChanged += delegate { OnListSelection(); };
+            list.DoubleClick += delegate { OnListDoubleClick(); };
+            Controls.Add(list);
+            list.BringToFront();
 
             backupButton = MakeButton("Back up now", ButtonKind.Primary, Theme.Cyan, 24, 522, 150);
             restoreButton = MakeButton("Restore", ButtonKind.Success, Theme.Green, 182, 522, 120);
             deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 182, 522, 140);
             ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 330, 522, 118);
-            restoreButton.SetBounds(522, 430, 298, 44);
             restoreButton.Text = "Restore this backup";
 
-            Panel divider = new Panel();
-            divider.BackColor = Theme.BorderSoft;
-            divider.SetBounds(506, 192, 1, 318);
-            Controls.Add(divider);
+            CardPanel detailCard = new CardPanel();
+            detailCard.SetBounds(514, 192, 306, 318);
+            detailCard.Accent = Theme.Tint(Theme.Green, 190);
+            Controls.Add(detailCard);
+            detailCard.Controls.Add(restoreButton);
+            restoreButton.SetBounds(16, 258, 274, 44);
 
             detailTitle = new Label();
             detailTitle.Text = "No backup selected";
@@ -189,17 +177,17 @@ namespace SaveDeck
             detailTitle.ForeColor = Theme.Text;
             detailTitle.BackColor = Color.Transparent;
             detailTitle.AutoEllipsis = true;
-            detailTitle.SetBounds(522, 208, 298, 26);
-            Controls.Add(detailTitle);
+            detailTitle.SetBounds(16, 16, 274, 26);
+            detailCard.Controls.Add(detailTitle);
 
             detailInfo = new Label();
             detailInfo.Text = "Select a backup to see its details here.";
             detailInfo.Font = Theme.Small;
             detailInfo.ForeColor = Theme.Muted;
             detailInfo.BackColor = Color.Transparent;
-            detailInfo.SetBounds(522, 244, 298, 170);
+            detailInfo.SetBounds(16, 52, 274, 196);
             detailInfo.Text = "Select a profile or a backup to see its details here.\r\n\r\nDouble-click a profile to expand its backups.";
-            Controls.Add(detailInfo);
+            detailCard.Controls.Add(detailInfo);
 
             tips = new ToolTip();
             tips.InitialDelay = 1200;
@@ -211,7 +199,7 @@ namespace SaveDeck
             tips.SetToolTip(restoreButton, "Restore the selected backup");
             tips.SetToolTip(deleteButton, "Permanently delete the selected backup");
             tips.SetToolTip(openButton, "Open the backups folder");
-            tips.SetToolTip(tree, "Double-click a profile to expand or collapse its backups. Click a backup to see its details; double-click a backup to restore it.");
+            tips.SetToolTip(list, "Double-click a profile to expand or collapse its backups. Click a backup to see its details; double-click a backup to restore it.");
             ModernButton closeButton = MakeButton("Close", ButtonKind.Ghost, Theme.Muted,
                 ClientSize.Width - 24 - 100, 522, 100);
 
@@ -230,6 +218,17 @@ namespace SaveDeck
             statusLabel.SetBounds(24, 570, ClientSize.Width - 48, 18);
             statusLabel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             Controls.Add(statusLabel);
+
+            try { driveFolderAtOpen = CloudSync.FindGoogleDriveFolder(); } catch { driveFolderAtOpen = null; }
+
+            liveTimer = new System.Windows.Forms.Timer();
+            liveTimer.Interval = 4000;
+            liveTimer.Tick += delegate { LiveTick(); };
+            liveTimer.Start();
+            FormClosed += delegate
+            {
+                if (liveTimer != null) { liveTimer.Stop(); liveTimer.Dispose(); liveTimer = null; }
+            };
 
             KeyDown += delegate(object sender, KeyEventArgs e)
             {
@@ -251,7 +250,7 @@ namespace SaveDeck
         }
 
         /// <summary>One profile row in the tree: its local snapshots and cloud state.</summary>
-        private sealed class ProfileStatus
+        internal sealed class ProfileStatus
         {
             public string Name = "";
             public bool Exists;
@@ -269,6 +268,20 @@ namespace SaveDeck
                     return total;
                 }
             }
+        }
+
+        /// <summary>One flat row of the owner-drawn backup list (profile header or snapshot).</summary>
+        internal sealed class BackupRow
+        {
+            public ProfileStatus Status;
+            public BackupInfo Backup;
+            public bool IsPlaceholder;
+            public bool Expanded;
+            public string Title = "";
+            public string Sub = "";
+            public string Chip = "";
+            /// <summary>0 none, 1 green (in Drive), 2 amber (not in Drive), 3 faint.</summary>
+            public int ChipKind;
         }
 
         private bool CloudConnected()
@@ -370,47 +383,10 @@ namespace SaveDeck
             return result;
         }
 
-        private string ProfileNodeText(ProfileStatus st)
-        {
-            string text = st.Name;
-            if (st.IsActive) text += " ●";
-            else if (!st.Exists) text += " (deleted)";
-            string local;
-            if (st.Backups.Count == 0)
-                local = "no backups yet";
-            else
-            {
-                BackupInfo newest = st.Backups[0];
-                local = st.Backups.Count + " local · newest " + newest.Created.ToString("MM-dd HH:mm");
-            }
-            return text + " — " + local + " · " + CloudSummary(st);
-        }
-
-        private string BackupNodeText(BackupInfo b, ProfileStatus st)
-        {
-            string text = b.CreatedText + "  •  " + b.SizeText + "  •  " + b.Files +
-                          (b.Files == 1 ? " file" : " files");
-            if (CloudFolderMode())
-                text += BackupInCloud(b, st != null ? st.Name : b.Profile) ? "  •  Drive ✓" : "  •  Drive: not uploaded";
-            return text;
-        }
-
         private ProfileStatus SelectedProfileStatus()
         {
-            if (tree == null || tree.SelectedNode == null) return null;
-            ProfileStatus st = tree.SelectedNode.Tag as ProfileStatus;
-            if (st == null && tree.SelectedNode.Parent != null)
-                st = tree.SelectedNode.Parent.Tag as ProfileStatus;
-            return st;
-        }
-
-        private void OnTreeSelection()
-        {
-            if (rebuildingTree) return;
-            ProfileStatus st = SelectedProfileStatus();
-            if (st != null) profileName = st.Name;
-            UpdateSubtitle();
-            RefreshButtons();
+            BackupRow row = SelectedRow();
+            return row != null ? row.Status : null;
         }
 
         private void UpdateSubtitle()
@@ -464,23 +440,36 @@ namespace SaveDeck
             bool connected = signed || folderMode;
             // The Google button is icon-only in both states; the status line below it
             // says whether we are connected, and clicking while connected disconnects.
-            if (cloudStatusLabel != null)
+            if (cloudStatusPill != null)
             {
-                cloudStatusLabel.Text = folderMode && !signed
-                    ? "✓ Google Drive folder connected — new backups sync through the Google Drive app."
-                    : signed
-                        ? "✓ Google Drive connected (" + (string.IsNullOrEmpty(config.CloudEmail) ? "signed in" : config.CloudEmail) +
-                          ") — new backups upload automatically."
-                        : "Google Drive: not connected — backups are stored on this PC only. Click the G button to connect.";
-                cloudStatusLabel.ForeColor = connected ? Theme.Green : Theme.Amber;
+                string pillText;
+                Color tone;
+                if (folderMode && !signed)
+                {
+                    pillText = "✓ Google Drive folder connected — new backups sync through the Google Drive app.";
+                    tone = Theme.Green;
+                }
+                else if (signed)
+                {
+                    pillText = "✓ Google Drive connected (" +
+                               (string.IsNullOrEmpty(config.CloudEmail) ? "signed in" : config.CloudEmail) +
+                               ") — new backups upload automatically.";
+                    tone = Theme.Green;
+                }
+                else
+                {
+                    pillText = "Google Drive: not connected — backups are stored on this PC only. Click the G button to connect.";
+                    tone = Theme.Amber;
+                }
+                cloudStatusPill.SetState(pillText, tone, Theme.Tint(tone, 22), tone);
             }
             if (cloudUploadButton != null) cloudUploadButton.Enabled = connected;
             if (tips != null && cloudSignButton != null)
                 tips.SetToolTip(cloudSignButton, connected
                     ? "Google Drive connected ✓ — click to disconnect"
                     : "Connect Google Drive - sign in with one click");
-            // Node labels carry per-profile cloud state; rebuild so they stay truthful.
-            if (tree != null && !rebuildingTree) RefreshTree();
+            // Row labels carry per-profile cloud state; rebuild so they stay truthful.
+            if (list != null && !rebuildingTree) RefreshTree();
         }
 
         private void CloudSignInOut()
@@ -493,6 +482,7 @@ namespace SaveDeck
             }
             if (CloudSync.IsSignedIn(config) || !string.IsNullOrEmpty(config.CloudDrivePath))
             {
+                userDisconnected = true;
                 config.CloudEnabled = false;
                 config.CloudRefreshToken = "";
                 config.CloudEmail = "";
@@ -595,6 +585,7 @@ namespace SaveDeck
             if (!folderMode && !CloudSync.IsSignedIn(config)) return;
             SetStatus("Uploading backups to Google Drive...", Theme.Cyan);
             Exception error;
+            operationBusy = true;
             int uploaded = ProgressDialog.Run<int>(this, "Uploading backups",
                 delegate(Action<string> report)
                 {
@@ -602,6 +593,7 @@ namespace SaveDeck
                         ? CloudSync.UploadAllLocal(config, manager.BackupRoot, report)
                         : CloudSync.UploadAll(config, manager.BackupRoot, report);
                 }, out error);
+            operationBusy = false;
             if (error != null)
             {
                 SetStatus("Upload failed: " + error.Message, Theme.Red);
@@ -615,127 +607,313 @@ namespace SaveDeck
                 : "✓ Uploaded " + uploaded + " file(s) to Google Drive. Your backups are now in the cloud too.", Theme.Green);
         }
 
-        /// <summary>
-        /// Rebuilds the profile tree: one row per profile (live or backups-only) with its
-        /// local/cloud status, and its snapshots underneath. Expansion and selection are
-        /// preserved across rebuilds; the profile the dialog was opened for starts expanded
-        /// on its newest backup.
+                /// <summary>
+        /// Rebuilds the profile rows: one header row per profile (live or backups-only)
+        /// with its local/cloud status chip, and its snapshots underneath while expanded.
+        /// Expansion and selection are preserved; the profile the dialog was opened for
+        /// starts expanded on its newest backup. Also driven by the live timer when the
+        /// underlying state changes (new snapshots, cloud sync progress).
         /// </summary>
         private void RefreshTree()
         {
-            if (tree == null) return;
+            if (list == null) return;
 
             string keepBackupDir = null;
-            BackupInfo selectedBackup = SelectedBackup();
-            if (selectedBackup != null) keepBackupDir = selectedBackup.Dir;
+            bool keepWasProfileRow = false;
+            BackupRow selectedRow = SelectedRow();
+            if (selectedRow != null)
+            {
+                if (selectedRow.Backup != null) keepBackupDir = selectedRow.Backup.Dir;
+                else keepWasProfileRow = selectedRow.Status != null && !selectedRow.IsPlaceholder;
+            }
             string keepProfile = profileName;
 
-            List<string> expanded = new List<string>();
-            foreach (TreeNode node in tree.Nodes)
+            List<ProfileStatus> statuses = BuildProfileStatuses();
+
+            if (!expansionInitialized)
             {
-                ProfileStatus st = node.Tag as ProfileStatus;
-                if (st != null && node.IsExpanded) expanded.Add(st.Name);
+                expansionInitialized = true;
+                foreach (ProfileStatus st in statuses)
+                {
+                    if (string.Equals(st.Name, keepProfile, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ExpandProfile(st.Name);
+                        break;
+                    }
+                }
             }
 
-            List<ProfileStatus> statuses = BuildProfileStatuses();
             int totalBackups = 0;
             foreach (ProfileStatus st in statuses) totalBackups += st.Backups.Count;
 
+            List<BackupRow> rows = new List<BackupRow>();
+            foreach (ProfileStatus st in statuses)
+            {
+                bool expanded = expandedProfiles.Exists(delegate(string n)
+                    { return string.Equals(n, st.Name, StringComparison.OrdinalIgnoreCase); });
+                rows.Add(ProfileRow(st, expanded));
+                if (!expanded) continue;
+                if (st.Backups.Count == 0)
+                    rows.Add(PlaceholderRow(st));
+                else
+                    foreach (BackupInfo b in st.Backups) rows.Add(BackupListRow(b, st));
+            }
+            if (statuses.Count == 0)
+            {
+                BackupRow none = new BackupRow();
+                none.Title = "No profiles or backups yet";
+                none.Sub = "Create a profile on the main window first.";
+                rows.Add(none);
+            }
+
             rebuildingTree = true;
-            tree.BeginUpdate();
+            list.BeginUpdate();
             try
             {
-                tree.Nodes.Clear();
-                foreach (ProfileStatus st in statuses)
+                list.Items.Clear();
+                foreach (BackupRow row in rows)
                 {
-                    TreeNode profileNode = new TreeNode(ProfileNodeText(st));
-                    profileNode.Tag = st;
-                    profileNode.ForeColor = st.Exists ? Theme.Text : Theme.Amber;
-                    if (st.Backups.Count == 0)
-                    {
-                        TreeNode empty = new TreeNode(st.Exists
-                            ? "No backups yet — press Back up now"
-                            : "No backups");
-                        empty.ForeColor = Theme.Faint;
-                        profileNode.Nodes.Add(empty);
-                    }
-                    else
-                    {
-                        foreach (BackupInfo b in st.Backups)
-                        {
-                            TreeNode backupNode = new TreeNode(BackupNodeText(b, st));
-                            backupNode.Tag = b;
-                            backupNode.ForeColor = Theme.Text;
-                            profileNode.Nodes.Add(backupNode);
-                        }
-                    }
-                    tree.Nodes.Add(profileNode);
-                    if (expanded.Exists(delegate(string n)
-                        { return string.Equals(n, st.Name, StringComparison.OrdinalIgnoreCase); }))
-                        profileNode.Expand();
-                }
-                if (tree.Nodes.Count == 0)
-                {
-                    TreeNode none = new TreeNode("No profiles or backups yet");
-                    none.ForeColor = Theme.Faint;
-                    tree.Nodes.Add(none);
+                    ListViewItem item = new ListViewItem("");
+                    item.Tag = row;
+                    item.ToolTipText = RowToolTip(row);
+                    list.Items.Add(item);
                 }
             }
             finally
             {
-                tree.EndUpdate();
+                list.EndUpdate();
                 rebuildingTree = false;
             }
 
             countLabel.Text = statuses.Count + (statuses.Count == 1 ? " profile" : " profiles") +
                               " · " + totalBackups + (totalBackups == 1 ? " backup" : " backups");
             pathLabel.Text = manager.BackupRoot + (config.BackupsEnabled ? "" : "  -  automatic backups off");
+            liveFingerprint = LiveFingerprint(statuses);
 
-            // Restore selection: same backup -> newest backup of the same profile ->
-            // the profile row itself -> first profile's newest backup.
-            TreeNode toSelect = null;
-            TreeNode keepProfileNode = null;
-            foreach (TreeNode profileNode in tree.Nodes)
+            // Restore selection: same backup -> same profile's first backup (or its row
+            // when the user had the profile row selected) -> first profile's first backup.
+            int toSelect = -1;
+            if (!string.IsNullOrEmpty(keepBackupDir))
             {
-                ProfileStatus st = profileNode.Tag as ProfileStatus;
-                if (st != null && !string.IsNullOrEmpty(keepProfile) &&
-                    string.Equals(st.Name, keepProfile, StringComparison.OrdinalIgnoreCase))
-                    keepProfileNode = profileNode;
-                foreach (TreeNode child in profileNode.Nodes)
+                for (int i = 0; i < rows.Count; i++)
                 {
-                    BackupInfo b = child.Tag as BackupInfo;
-                    if (b != null && !string.IsNullOrEmpty(keepBackupDir) &&
-                        string.Equals(b.Dir, keepBackupDir, StringComparison.OrdinalIgnoreCase))
-                        toSelect = child;
+                    if (rows[i].Backup != null &&
+                        string.Equals(rows[i].Backup.Dir, keepBackupDir, StringComparison.OrdinalIgnoreCase))
+                    { toSelect = i; break; }
                 }
             }
-            if (toSelect == null && keepProfileNode != null)
+            if (toSelect < 0 && !string.IsNullOrEmpty(keepProfile))
             {
-                keepProfileNode.Expand();
-                foreach (TreeNode child in keepProfileNode.Nodes)
-                    if (child.Tag is BackupInfo) { toSelect = child; break; }
-                if (toSelect == null) toSelect = keepProfileNode;
-            }
-            if (toSelect == null && tree.Nodes.Count > 0)
-            {
-                toSelect = tree.Nodes[0];
-                if (toSelect.Tag is ProfileStatus)
+                int profileIdx = -1;
+                int firstBackupIdx = -1;
+                for (int i = 0; i < rows.Count; i++)
                 {
-                    toSelect.Expand();
-                    foreach (TreeNode child in toSelect.Nodes)
-                        if (child.Tag is BackupInfo) { toSelect = child; break; }
+                    BackupRow row = rows[i];
+                    if (row.Status == null || row.Backup != null || row.IsPlaceholder) continue;
+                    if (!string.Equals(row.Status.Name, keepProfile, StringComparison.OrdinalIgnoreCase)) continue;
+                    profileIdx = i;
+                    for (int j = i + 1; j < rows.Count; j++)
+                    {
+                        if (rows[j].Backup != null &&
+                            string.Equals(rows[j].Status.Name, keepProfile, StringComparison.OrdinalIgnoreCase))
+                        { firstBackupIdx = j; break; }
+                        if (rows[j].Backup == null) break;
+                    }
+                    break;
+                }
+                if (profileIdx >= 0)
+                    toSelect = keepWasProfileRow ? profileIdx : (firstBackupIdx >= 0 ? firstBackupIdx : profileIdx);
+            }
+            if (toSelect < 0 && rows.Count > 0)
+            {
+                toSelect = 0;
+                BackupRow first = rows[0];
+                if (first.Status != null && first.Backup == null && !first.IsPlaceholder)
+                {
+                    for (int i = 1; i < rows.Count; i++)
+                    {
+                        if (rows[i].Backup != null &&
+                            string.Equals(rows[i].Status.Name, first.Status.Name, StringComparison.OrdinalIgnoreCase))
+                        { toSelect = i; break; }
+                        if (rows[i].Backup == null && !rows[i].IsPlaceholder) break;
+                    }
                 }
             }
-            if (toSelect != null)
+            if (toSelect >= 0 && toSelect < list.Items.Count)
             {
-                tree.SelectedNode = toSelect;
-                toSelect.EnsureVisible();
+                list.Items[toSelect].Selected = true;
+                list.Items[toSelect].Focused = true;
+                list.EnsureVisible(toSelect);
             }
 
-            ProfileStatus chosen = SelectedProfileStatus();
-            if (chosen != null) profileName = chosen.Name;
+            BackupRow chosen = SelectedRow();
+            if (chosen != null && chosen.Status != null) profileName = chosen.Status.Name;
             UpdateSubtitle();
             RefreshButtons();
+        }
+
+        private BackupRow ProfileRow(ProfileStatus st, bool expanded)
+        {
+            BackupRow row = new BackupRow();
+            row.Status = st;
+            row.Expanded = expanded;
+            row.Title = st.Name + (st.IsActive ? "  ● active" : !st.Exists ? "  (deleted)" : "");
+            row.Sub = st.Backups.Count == 0
+                ? "No local backups yet"
+                : st.Backups.Count + " local · newest " + st.Backups[0].Created.ToString("MM-dd HH:mm");
+            if (!CloudConnected()) { row.Chip = "DRIVE: NOT CONNECTED"; row.ChipKind = 2; }
+            else if (CloudFolderMode())
+            {
+                if (st.Backups.Count == 0) { row.Chip = "DRIVE: —"; row.ChipKind = 3; }
+                else if (st.Uploaded >= st.Backups.Count) { row.Chip = "DRIVE ✓ UPLOADED"; row.ChipKind = 1; }
+                else if (st.Uploaded <= 0) { row.Chip = "DRIVE: NOT UPLOADED"; row.ChipKind = 2; }
+                else { row.Chip = "DRIVE ✓ " + st.Uploaded + "/" + st.Backups.Count; row.ChipKind = 1; }
+            }
+            else { row.Chip = "DRIVE ✓ SIGNED IN"; row.ChipKind = 1; }
+            return row;
+        }
+
+        private BackupRow BackupListRow(BackupInfo b, ProfileStatus st)
+        {
+            BackupRow row = new BackupRow();
+            row.Status = st;
+            row.Backup = b;
+            row.Title = b.CreatedText;
+            row.Sub = b.SizeText + " • " + b.Files + (b.Files == 1 ? " file" : " files");
+            if (CloudFolderMode())
+            {
+                if (BackupInCloud(b, st != null ? st.Name : b.Profile)) { row.Chip = "DRIVE ✓"; row.ChipKind = 1; }
+                else { row.Chip = "NOT IN DRIVE"; row.ChipKind = 2; }
+            }
+            return row;
+        }
+
+        private BackupRow PlaceholderRow(ProfileStatus st)
+        {
+            BackupRow row = new BackupRow();
+            row.Status = st;
+            row.IsPlaceholder = true;
+            row.Title = st.Exists ? "No backups yet — press Back up now" : "No backups";
+            return row;
+        }
+
+        private string RowToolTip(BackupRow row)
+        {
+            if (row == null) return "";
+            if (row.Backup != null)
+            {
+                string text = (row.Status != null ? "\"" + row.Status.Name + "\" · " : "") + row.Backup.Summary;
+                if (CloudFolderMode())
+                    text += BackupInCloud(row.Backup, row.Status != null ? row.Status.Name : row.Backup.Profile)
+                        ? " · in Google Drive ✓" : " · not in Google Drive yet";
+                return text;
+            }
+            if (row.Status != null && !row.IsPlaceholder)
+                return row.Title + " — " + row.Sub + " · " + CloudSummary(row.Status);
+            return row.Title;
+        }
+
+        private void ExpandProfile(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return;
+            if (expandedProfiles.Exists(delegate(string n)
+                { return string.Equals(n, name, StringComparison.OrdinalIgnoreCase); })) return;
+            expandedProfiles.Add(name);
+        }
+
+        private void ToggleProfile(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return;
+            int idx = expandedProfiles.FindIndex(delegate(string n)
+                { return string.Equals(n, name, StringComparison.OrdinalIgnoreCase); });
+            if (idx >= 0) expandedProfiles.RemoveAt(idx);
+            else expandedProfiles.Add(name);
+            RefreshTree();
+        }
+
+        private BackupRow SelectedRow()
+        {
+            if (list == null || list.SelectedItems.Count == 0) return null;
+            return list.SelectedItems[0].Tag as BackupRow;
+        }
+
+        private void OnListSelection()
+        {
+            if (rebuildingTree) return;
+            ProfileStatus st = SelectedProfileStatus();
+            if (st != null) profileName = st.Name;
+            UpdateSubtitle();
+            RefreshButtons();
+        }
+
+        private void OnListDoubleClick()
+        {
+            BackupRow row = SelectedRow();
+            if (row == null) return;
+            if (row.Backup != null) { RestoreSelected(); return; }
+            if (row.Status != null && !row.IsPlaceholder) ToggleProfile(row.Status.Name);
+        }
+
+        private string LiveFingerprint(List<ProfileStatus> statuses)
+        {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            sb.Append(CloudSync.IsSignedIn(config) ? "S" : "-").Append("|");
+            sb.Append(config.CloudEmail ?? "").Append("|");
+            sb.Append(config.CloudDrivePath ?? "").Append("|");
+            sb.Append(config.BackupsEnabled ? "1" : "0");
+            foreach (ProfileStatus st in statuses)
+            {
+                sb.Append("|").Append(st.Name).Append(st.Exists ? ":E" : ":x").Append(st.IsActive ? "A" : "");
+                sb.Append(":").Append(st.Backups.Count).Append(":").Append(st.Uploaded);
+                if (st.Backups.Count > 0) sb.Append(":").Append(st.Backups[0].Dir);
+                sb.Append(":").Append(st.TotalBytes);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Live status: every few seconds re-check cloud connection, folder-mirror upload
+        /// progress and snapshot changes, refreshing the pill and profile rows when (and
+        /// only when) something actually changed. A Drive folder that appears while this
+        /// dialog is open auto-connects, unless the user explicitly disconnected.
+        /// </summary>
+        private void LiveTick()
+        {
+            if (rebuildingTree || operationBusy || IsDisposed) return;
+
+            if (!CloudConnected() && !userDisconnected)
+            {
+                string folder = null;
+                try { folder = CloudSync.FindGoogleDriveFolder(); } catch { }
+                if (folder != null &&
+                    !string.Equals(folder, driveFolderAtOpen, StringComparison.OrdinalIgnoreCase))
+                {
+                    driveFolderAtOpen = folder;
+                    config.CloudDrivePath = folder;
+                    config.CloudEnabled = true;
+                    config.Save(AppPaths.ConfigFile);
+                    RefreshCloudUi();
+                    SetStatus("✓ Connected to your Google Drive folder. Uploading existing backups...", Theme.Green);
+                    CloudUploadAll();
+                    return;
+                }
+            }
+
+            List<ProfileStatus> statuses = BuildProfileStatuses();
+            string fp = LiveFingerprint(statuses);
+            if (!string.Equals(fp, liveFingerprint, StringComparison.OrdinalIgnoreCase))
+            {
+                liveFingerprint = fp;
+                RefreshCloudUi();
+            }
+
+            bool running = false;
+            try { running = ProcessUtil.GameIsRunning(); } catch { }
+            if (running != lastLiveGameRunning)
+            {
+                lastLiveGameRunning = running;
+                RefreshButtons();
+            }
         }
 
         private void UpdateDetail()
@@ -748,8 +926,7 @@ namespace SaveDeck
                 detailTitle.Text = b.CreatedText;
                 detailInfo.Text = "\"" + profileName + "\"\r\n\r\n" +
                                   b.SizeText + "  •  " + b.Files + (b.Files == 1 ? " file" : " files") +
-                                  "\r\n\r\nGoogle Drive\r\n" + CloudDetail(st, b) +
-                                  "\r\n\r\nStored in\r\n" + manager.BackupRoot;
+                                  "\r\n\r\nGoogle Drive\r\n" + CloudDetail(st, b);
                 return;
             }
             if (st != null)
@@ -775,8 +952,7 @@ namespace SaveDeck
                     : "This profile was deleted. Restoring any backup below recreates it.";
                 detailInfo.Text = "Local backups\r\n" + localLine +
                                   "\r\n\r\nGoogle Drive\r\n" + cloudLine +
-                                  "\r\n\r\n" + profileLine +
-                                  "\r\n\r\nStored in\r\n" + manager.BackupRoot;
+                                  "\r\n\r\n" + profileLine;
                 return;
             }
             detailTitle.Text = "No backup selected";
@@ -814,8 +990,8 @@ namespace SaveDeck
 
         private BackupInfo SelectedBackup()
         {
-            if (tree == null || tree.SelectedNode == null) return null;
-            return tree.SelectedNode.Tag as BackupInfo;
+            BackupRow row = SelectedRow();
+            return row != null ? row.Backup : null;
         }
 
         private void BackupNow()
@@ -850,6 +1026,7 @@ namespace SaveDeck
                 return;
             }
 
+            ExpandProfile(profileName);
             RefreshTree();
             if (info != null) SelectDir(info.Dir);
             SetStatus("Backed up \"" + profileName + "\" (" + (info == null ? "0 B" : info.SizeText) + ").", Theme.Green);
@@ -950,19 +1127,17 @@ namespace SaveDeck
 
         private void SelectDir(string dir)
         {
-            if (string.IsNullOrEmpty(dir) || tree == null) return;
-            foreach (TreeNode profileNode in tree.Nodes)
+            if (string.IsNullOrEmpty(dir) || list == null) return;
+            for (int i = 0; i < list.Items.Count; i++)
             {
-                foreach (TreeNode child in profileNode.Nodes)
+                BackupRow row = list.Items[i].Tag as BackupRow;
+                if (row != null && row.Backup != null &&
+                    string.Equals(row.Backup.Dir, dir, StringComparison.OrdinalIgnoreCase))
                 {
-                    BackupInfo b = child.Tag as BackupInfo;
-                    if (b != null && string.Equals(b.Dir, dir, StringComparison.OrdinalIgnoreCase))
-                    {
-                        profileNode.Expand();
-                        tree.SelectedNode = child;
-                        child.EnsureVisible();
-                        return;
-                    }
+                    list.Items[i].Selected = true;
+                    list.Items[i].Focused = true;
+                    list.EnsureVisible(i);
+                    return;
                 }
             }
         }
@@ -995,6 +1170,215 @@ namespace SaveDeck
                 new Rectangle(0, 0, Math.Max(1, Width), 4), Theme.Green, Theme.Cyan, 0f))
                 e.Graphics.FillRectangle(strip, new Rectangle(0, 0, Width, 4));
             base.OnPaint(e);
+        }
+    }
+/// <summary>
+    /// Owner-drawn backups list in the same card language as the main profile list:
+    /// profile header cards (avatar, counts, Drive status chip, expander) with snapshot
+    /// cards indented underneath while expanded. Replaces the stock WinForms tree so the
+    /// dialog matches the dark glass GUI.
+    /// </summary>
+    public sealed class BackupTreeListView : ListView
+    {
+        private int hover = -1;
+
+        public BackupTreeListView()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+            DoubleBuffered = true;
+            OwnerDraw = true;
+            View = View.Details;
+            FullRowSelect = true;
+            HideSelection = false;
+            MultiSelect = false;
+            BorderStyle = BorderStyle.None;
+            HeaderStyle = ColumnHeaderStyle.None;
+            BackColor = Theme.Card;
+            ForeColor = Theme.Text;
+            Font = Theme.Body;
+            ShowItemToolTips = true;
+
+            ImageList spacer = new ImageList();
+            spacer.ImageSize = new Size(1, 52);
+            SmallImageList = spacer;
+        }
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hwnd, string subAppName, string subIdList);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // Dark-mode Explorer chrome (incl. scrollbar) so the list matches the GUI
+            // instead of showing the stock light scrollbar.
+            try { SetWindowTheme(Handle, "DarkMode_Explorer", null); } catch { }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            ListViewItem hit = GetItemAt(e.X, e.Y);
+            int index = hit == null ? -1 : hit.Index;
+            if (index != hover) { hover = index; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
+        {
+            e.DrawDefault = false;
+        }
+
+        protected override void OnDrawItem(DrawListViewItemEventArgs e)
+        {
+            e.DrawDefault = false;
+        }
+
+        protected override void OnDrawSubItem(DrawListViewSubItemEventArgs e)
+        {
+            if (e.ColumnIndex != 0) return;
+
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+            BackupsDialog.BackupRow rowData = e.Item.Tag as BackupsDialog.BackupRow;
+            if (rowData == null) return;
+
+            Rectangle row;
+            try { row = e.Item.GetBounds(ItemBoundsPortion.Entire); }
+            catch { row = new Rectangle(0, e.Bounds.Y, Width, e.Bounds.Height); }
+            if (row.Width < 40 || row.Height < 12) return;
+
+            bool selected = e.Item.Selected;
+            bool isHover = e.Item.Index == hover;
+            bool isProfile = rowData.Backup == null && rowData.Status != null && !rowData.IsPlaceholder;
+            bool isBackup = rowData.Backup != null;
+
+            if (rowData.Status == null && !isBackup)
+            {
+                // Empty-state row (no profiles yet): plain text, no card.
+                TextRenderer.DrawText(g, rowData.Title, Theme.BodyBold,
+                    new Rectangle(row.X + 14, row.Y, row.Width - 28, row.Height / 2 + 4),
+                    Theme.Muted, TextFormatFlags.Left | TextFormatFlags.Bottom | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, rowData.Sub, Theme.Small,
+                    new Rectangle(row.X + 14, row.Y + row.Height / 2 + 2, row.Width - 28, row.Height / 2 - 4),
+                    Theme.Faint, TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                return;
+            }
+
+            if (rowData.IsPlaceholder)
+            {
+                TextRenderer.DrawText(g, rowData.Title, Theme.Small,
+                    new Rectangle(row.X + 38, row.Y, row.Width - 52, row.Height),
+                    Theme.Faint, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                return;
+            }
+
+            Rectangle card;
+            Color back;
+            if (isProfile)
+            {
+                card = new Rectangle(row.X + 6, row.Y + 4, Math.Max(10, row.Width - 12), Math.Max(10, row.Height - 8));
+                back = Theme.CardAlt;
+                if (isHover) back = Theme.Mix(back, Theme.SurfaceHover, 0.45f);
+                if (selected) back = Theme.Mix(back, Theme.Tint(Theme.Cyan, 255), 0.10f);
+            }
+            else
+            {
+                card = new Rectangle(row.X + 30, row.Y + 3, Math.Max(10, row.Width - 40), Math.Max(10, row.Height - 6));
+                back = Theme.Mix(Theme.Card, Theme.CardAlt, 0.55f);
+                if (isHover) back = Theme.Mix(back, Theme.SurfaceHover, 0.35f);
+                if (selected) back = Theme.Mix(back, Theme.Tint(Theme.Cyan, 255), 0.10f);
+            }
+
+            Theme.FillRound(g, new SolidBrush(back), card, isProfile ? 12 : 10);
+            using (Pen p = new Pen(selected ? Theme.Tint(Theme.Cyan, 120) : Theme.BorderSoft))
+                Theme.DrawRound(g, p, card, isProfile ? 12 : 10);
+
+            if (selected)
+            {
+                using (SolidBrush b = new SolidBrush(Theme.Tint(Theme.Cyan, 55)))
+                    g.FillRectangle(b, new Rectangle(card.X + 4, card.Y + 6, 3, card.Height - 12));
+            }
+            else if (isProfile && rowData.Status.IsActive)
+            {
+                using (SolidBrush b = new SolidBrush(Theme.Tint(Theme.Green, 160)))
+                    g.FillRectangle(b, new Rectangle(card.X + 4, card.Y + 6, 3, card.Height - 12));
+            }
+
+            string name = rowData.Status != null ? rowData.Status.Name : "";
+            Color accent = Theme.NameColor(name);
+
+            // Status chip (right side), measured first so text can ellipsize around it.
+            int chipW = 0;
+            if (!string.IsNullOrEmpty(rowData.Chip))
+            {
+                Size chipText = TextRenderer.MeasureText(rowData.Chip, Theme.SmallBold, new Size(600, 20), TextFormatFlags.NoPadding);
+                chipW = chipText.Width + 18;
+                Rectangle chip = new Rectangle(card.Right - chipW - 10, card.Y + (card.Height - 20) / 2, chipW, 20);
+                Color tone = rowData.ChipKind == 1 ? Theme.Green
+                    : rowData.ChipKind == 2 ? Theme.Amber
+                    : rowData.ChipKind == 3 ? Theme.Faint : Theme.Muted;
+                Theme.FillRound(g, new SolidBrush(Theme.Tint(tone, 26)), chip, 10);
+                using (Pen p = new Pen(Theme.Tint(tone, 110))) Theme.DrawRound(g, p, chip, 10);
+                TextRenderer.DrawText(g, rowData.Chip, Theme.SmallBold, chip, tone,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            }
+            int textRight = card.Right - chipW - 18;
+
+            if (isProfile)
+            {
+                // Expander chevron.
+                int cx = card.X + 16;
+                int cy = card.Y + card.Height / 2;
+                Point[] tri;
+                if (rowData.Expanded)
+                    tri = new Point[] { new Point(cx - 6, cy - 3), new Point(cx + 6, cy - 3), new Point(cx, cy + 5) };
+                else
+                    tri = new Point[] { new Point(cx - 3, cy - 6), new Point(cx - 3, cy + 6), new Point(cx + 6, cy) };
+                using (SolidBrush b = new SolidBrush(Theme.Muted)) g.FillPolygon(b, tri);
+
+                // Avatar with the profile initial, same treatment as the main list.
+                int d = 34;
+                Rectangle av = new Rectangle(card.X + 28, card.Y + (card.Height - d) / 2, d, d);
+                using (LinearGradientBrush br = new LinearGradientBrush(av,
+                    Theme.Mix(accent, Theme.Indigo, 0.3f), Theme.Mix(accent, Color.Black, 0.2f), 45f))
+                    g.FillEllipse(br, av);
+                string initial = string.IsNullOrEmpty(name) ? "?" : name.Substring(0, 1).ToUpperInvariant();
+                using (Font f = new Font("Segoe UI Semibold", 10f, FontStyle.Bold))
+                    TextRenderer.DrawText(g, initial, f, av, Color.FromArgb(10, 16, 28),
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+                int textX = av.Right + 10;
+                if (textRight - textX > 30)
+                {
+                    Color titleColor = rowData.Status.Exists ? Theme.Text : Theme.Amber;
+                    TextRenderer.DrawText(g, rowData.Title, Theme.BodyBold,
+                        new Rectangle(textX, card.Y + 5, textRight - textX, 20), titleColor,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(g, rowData.Sub, Theme.Small,
+                        new Rectangle(textX, card.Y + 25, textRight - textX, 16), Theme.Muted,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                }
+            }
+            else if (isBackup)
+            {
+                // Snapshot dot in the profile accent colour.
+                Rectangle dot = new Rectangle(card.X + 14, card.Y + card.Height / 2 - 4, 8, 8);
+                using (SolidBrush b = new SolidBrush(accent)) g.FillEllipse(b, dot);
+
+                int textX = card.X + 30;
+                if (textRight - textX > 30)
+                {
+                    TextRenderer.DrawText(g, rowData.Title, Theme.SmallBold,
+                        new Rectangle(textX, card.Y + 4, textRight - textX, 17), Theme.Text,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(g, rowData.Sub, Theme.Small,
+                        new Rectangle(textX, card.Y + 22, textRight - textX, 15), Theme.Muted,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                }
+            }
         }
     }
 }
