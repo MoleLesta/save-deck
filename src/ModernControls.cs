@@ -173,8 +173,20 @@ namespace SaveDeck
             FillRingSector(g, x, y, size, thick, 50f, 63f, green);
             FillRingSector(g, x, y, size, thick, 310f, 100f, blue);
             int barHeight = Math.Max(1, thick / 2);
-            using (SolidBrush b = new SolidBrush(blue))
-                g.FillRectangle(b, x + size / 2, y + size / 2 - barHeight / 2, size / 2, barHeight);
+            // Clip the bar to the outer circle so its corners stay flush with the
+            // arc instead of protruding past the outline.
+            System.Drawing.Drawing2D.GraphicsState state = g.Save();
+            try
+            {
+                using (System.Drawing.Drawing2D.GraphicsPath clip = new System.Drawing.Drawing2D.GraphicsPath())
+                {
+                    clip.AddEllipse(x, y, Math.Max(1, size - 1), Math.Max(1, size - 1));
+                    g.SetClip(clip);
+                    using (SolidBrush b = new SolidBrush(blue))
+                        g.FillRectangle(b, x + size / 2, y + size / 2 - barHeight / 2, size / 2 + 1, barHeight);
+                }
+            }
+            finally { g.Restore(state); }
         }
 
         private static void FillRingSector(Graphics g, int x, int y, int size, int thick, float start, float sweep, Color color)
