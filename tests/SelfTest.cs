@@ -734,6 +734,37 @@ namespace SaveDeck
                   !Directory.Exists(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta")),
                 "deleting the last backup removes the profile entry folder");
 
+            // Deleted-backup tombstone: automatic paths must not resurrect the exact
+            // content the user just deleted (startup/idle/after-game sync), while a
+            // real save change is protected again.
+            BackupAttempt suppressed = m.AutoBackup("Beta", "auto sync", null);
+            Check(suppressed.Backup == null && suppressed.Skipped &&
+                  m.ListBackups("Beta").Count == 0 && !m.NeedsBackup("Beta"),
+                "auto-backup does not recreate a deliberately deleted backup");
+            Write(Path.Combine(profiles, "Beta", id, "saves", "slot1", "save.dat"), "beta-after-delete");
+            BackupAttempt afterChange = m.AutoBackup("Beta", "auto sync", null);
+            Check(afterChange.Backup != null && m.ListBackups("Beta").Count == 1 &&
+                  SaveBackups.DeletedStamp(cfg.BackupDir, "Beta").Length == 0,
+                "changed saves are backed up again after a deletion (tombstone lifted)");
+
+            // Legacy backup-root migration: the old "CNF Save Backups" folder is
+            // physically renamed to the current name; when both hold snapshots,
+            // nothing is merged or deleted.
+            string migParent = Path.Combine(root, "mig-roots");
+            string migLegacy = Path.Combine(migParent, "CNF Save Backups");
+            string migNew = Path.Combine(migParent, "SaveDeck Save Backups");
+            Directory.CreateDirectory(Path.Combine(migLegacy, "snapshots", "Beta", "latest"));
+            File.WriteAllText(Path.Combine(migLegacy, "snapshots", "Beta", "latest", "backup.ini"), "fake");
+            Check(SaveBackups.MigrateLegacyRoot(migNew, migLegacy) &&
+                  !Directory.Exists(migLegacy) &&
+                  Directory.Exists(Path.Combine(migNew, "snapshots", "Beta", "latest")),
+                "legacy CNF backup root is renamed to the current app name");
+            Directory.CreateDirectory(Path.Combine(migLegacy, "snapshots", "Beta", "latest"));
+            Check(!SaveBackups.MigrateLegacyRoot(migNew, migLegacy) &&
+                  Directory.Exists(Path.Combine(migLegacy, "snapshots", "Beta", "latest")) &&
+                  Directory.Exists(Path.Combine(migNew, "snapshots", "Beta", "latest")),
+                "when both roots hold snapshots, migration leaves both untouched");
+
             // Migration: a pre-rolling profile (only timestamped snapshots) is cleaned on
             // first sight — newest becomes "latest", the rest are permanently deleted.
             BackupInfo betaLegacy = m.BackupProfile("Beta", "manual", null);
@@ -1082,12 +1113,26 @@ namespace SaveDeck
             catch (InvalidOperationException) { titleRefused = true; }
             Check(titleRefused, "restore refuses a snapshot taken for a different title id");
 
+            int alphaBackupCount = m.ListBackups("Alpha").Count;
             m.DuplicateProfile("Alpha", "AlphaCopy", null);
             ProfileInfo copyInfo = m.GetProfile("AlphaCopy");
             Check(copyInfo != null && !copyInfo.IsShared,
                 "an identical private copy is independent, not shared");
             Check(File.Exists(Path.Combine(profiles, "AlphaCopy", id, "settings.ini")),
                 "duplicate carries the source profile settings.ini");
+            Check(FileUtil.CountReparsePoints(Path.Combine(profiles, "AlphaCopy")) == 0,
+                "duplicate contains no links into the source profile");
+            // Independence covers backups too: no entry is synced from the source at
+            // birth; once the copy's own saves change it gets its own backup.
+            BackupAttempt copyBirth = m.AutoBackup("AlphaCopy", "auto sync", null);
+            Check(copyBirth.Backup == null && m.ListBackups("AlphaCopy").Count == 0 &&
+                  m.ListBackups("Alpha").Count == alphaBackupCount,
+                "duplicate starts with no backup synced from the source profile");
+            Write(Path.Combine(profiles, "AlphaCopy", id, "saves", "slot1", "save.dat"), "copy-diverged");
+            BackupAttempt copyOwn = m.AutoBackup("AlphaCopy", "auto sync", null);
+            Check(copyOwn.Backup != null && m.ListBackups("AlphaCopy").Count == 1 &&
+                  m.ListBackups("Alpha").Count == alphaBackupCount,
+                "duplicate backs up its own changed saves independently");
 
             string sharedDir = Path.Combine(profiles, "SharedAlias", id);
             Directory.CreateDirectory(sharedDir);

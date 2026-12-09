@@ -513,15 +513,30 @@ namespace SaveDeck
             return "";
         }
 
-        /// <summary>True when a cloud snapshot and a local snapshot are copies of the same snapshot.</summary>
+        /// <summary>True when a cloud snapshot and a local snapshot are copies of the same snapshot.
+        /// Rolling snapshots ("latest"/"before-restore") are matched by folder name FIRST:
+        /// the local copy may be newer than the cloud copy (different stamps), but they are
+        /// still the one entry for that rolling slot — matching by stamp alone wrongly
+        /// showed the same snapshot twice (local + phantom cloud-only). Stamp equality is
+        /// the fallback for incarnations whose folder was renamed (legacy promoted to
+        /// "latest" locally while the cloud still holds the timestamped name).</summary>
         private static bool SameSnapshot(BackupInfo local, BackupInfo cloud)
         {
             if (local == null || cloud == null) return false;
-            if (!string.IsNullOrEmpty(local.Stamp) && !string.IsNullOrEmpty(cloud.Stamp))
-                return string.Equals(local.Stamp, cloud.Stamp, StringComparison.Ordinal);
             string ln = SnapshotFolderName(local);
             string cn = SnapshotFolderName(cloud);
-            return ln.Length > 0 && string.Equals(ln, cn, StringComparison.OrdinalIgnoreCase);
+            if (ln.Length > 0 && string.Equals(ln, cn, StringComparison.OrdinalIgnoreCase))
+                return true;
+            bool eitherRolling = SaveBackups.IsRollingName(ln) || SaveBackups.IsRollingName(cn);
+            if (!string.IsNullOrEmpty(local.Stamp) && string.Equals(local.Stamp, cloud.Stamp, StringComparison.Ordinal))
+            {
+                // Same content under different names: only the same incarnation when at
+                // least one side is rolling (a promoted legacy) — two different legacy
+                // folders never share a stamp by accident, and name equality above
+                // already covered the identical-name case.
+                return eitherRolling || ln.Length == 0 || cn.Length == 0;
+            }
+            return false;
         }
 
         /// <summary>All snapshots shown under a profile (local + cloud-only), newest first.</summary>

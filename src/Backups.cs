@@ -176,25 +176,71 @@ namespace SaveDeck
             if (root.Length == 0)
             {
                 root = DefaultRoot();
-                // Migration: users upgrading from the pre-rename default folder keep using
-                // it until the new folder holds snapshots of its own.
+                // Migration: move a pre-rename default folder ("CNF Save Backups" /
+                // "LarpCity Save Backups") to the current name instead of honouring the
+                // old name forever, so the backup location always matches the app
+                // identity. Only when the new folder holds no snapshots yet; when both
+                // hold snapshots the new folder wins and nothing is merged or deleted.
                 try
                 {
                     string parent = Path.GetDirectoryName(root);
-                    foreach (string legacyName in new string[] { "LarpCity Save Backups", LegacyFolderName })
+                    foreach (string legacyName in new string[] { LegacyFolderName, "LarpCity Save Backups" })
                     {
                         string legacy = Path.Combine(parent, legacyName);
-                        if (!Directory.Exists(SnapshotsRoot(root)) && Directory.Exists(SnapshotsRoot(legacy)))
-                        {
-                            root = legacy;
-                            break;
-                        }
+                        if (MigrateLegacyRoot(root, legacy)) break;
                     }
                 }
                 catch { }
             }
             if (IsIsolated(root, runnerDir)) return root;
             return Path.Combine(AppPaths.ConfigDir, "save-backups");
+        }
+
+        /// <summary>True when a backup root already holds at least one snapshot folder.</summary>
+        public static bool HasSnapshots(string root)
+        {
+            try
+            {
+                string dir = SnapshotsRoot(root);
+                return Directory.Exists(dir) && Directory.GetDirectories(dir).Length > 0;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Physically renames a legacy backup root onto the current default root (same
+        /// parent folder, so this is a same-volume rename). Runs only when the legacy
+        /// root holds snapshots and the new root holds none; an existing empty new root
+        /// is removed first. Never merges two roots that both hold snapshots and never
+        /// deletes a non-empty folder. Returns true when the migration ran.
+        /// </summary>
+        public static bool MigrateLegacyRoot(string newRoot, string legacyRoot)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(newRoot) || string.IsNullOrEmpty(legacyRoot)) return false;
+                if (string.Equals(Path.GetFullPath(newRoot).TrimEnd('\\'),
+                        Path.GetFullPath(legacyRoot).TrimEnd('\\'),
+                        StringComparison.OrdinalIgnoreCase)) return false;
+                if (!HasSnapshots(legacyRoot) || HasSnapshots(newRoot)) return false;
+
+                if (Directory.Exists(newRoot))
+                {
+                    // Only an empty shell may be replaced; anything else stays untouched.
+                    if (Directory.GetFileSystemEntries(newRoot).Length > 0)
+                    {
+                        string snaps = SnapshotsRoot(newRoot);
+                        bool onlyEmptySnaps = Directory.Exists(snaps) &&
+                            Directory.GetFileSystemEntries(newRoot).Length == 1 &&
+                            Directory.GetFileSystemEntries(snaps).Length == 0;
+                        if (!onlyEmptySnaps) return false;
+                    }
+                    FileUtil.DeleteTreeSafe(newRoot);
+                }
+                Directory.Move(legacyRoot, newRoot);
+                return Directory.Exists(SnapshotsRoot(newRoot));
+            }
+            catch { return false; }
         }
 
         public static string SnapshotsRoot(string root)
@@ -417,7 +463,10 @@ namespace SaveDeck
                 }
 
                 if (string.Equals(snapshotName, LatestName, StringComparison.OrdinalIgnoreCase))
+                {
                     PruneLegacySnapshots(root, profile); // migration: collapse old timestamped snapshots
+                    ClearDeleted(root, profile); // a fresh rolling backup exists again
+                }
                 return info;
             }
             catch
@@ -488,6 +537,22 @@ namespace SaveDeck
                 {
                     if (info.IsLatest) hasLatest = true;
                     else if (!info.IsBeforeRestore && newestLegacy == null) newestLegacy = info;
+                }
+
+                // Deleted content must never be promoted back into existence: if the
+                // newest legacy snapshot is exactly what the user deleted, every
+                // legacy copy of that incarnation goes instead of becoming "latest".
+                if (!hasLatest && newestLegacy != null &&
+                    IsDeletedSuppressed(root, profile, newestLegacy.Stamp))
+                {
+                    foreach (BackupInfo info in list)
+                    {
+                        if (info.IsBeforeRestore) continue;
+                        if (!Directory.Exists(info.Dir)) continue;
+                        if (!IsManagedSnapshot(root, info.Dir)) continue;
+                        try { FileUtil.DeleteTreeSafe(info.Dir); } catch { }
+                    }
+                    return;
                 }
 
                 if (!hasLatest && newestLegacy != null)
@@ -721,6 +786,107 @@ namespace SaveDeck
                 FileUtil.DeleteTreeSafe(dir);
             }
             catch { }
+        }
+
+        // ---- Deleted-backup tombstones ----
+        // When a user explicitly deletes a profile's backup, the fingerprint of the
+        // save content that was deleted is recorded here. Automatic backup paths
+        // (startup/idle/after-game sync) must never recreate a backup for that exact
+        // content: deleting a backup is a deliberate, permanent act, and the entry
+        // must stay gone in the local root, on the external mirror and in the cloud.
+        // As soon as the saves actually change (different fingerprint) or the user
+        // backs up manually, the tombstone no longer applies and protection resumes.
+
+        public const string DeletedMetaName = "deleted-backups.ini";
+
+        private static string DeletedFile(string root)
+        {
+            return Path.Combine(root, DeletedMetaName);
+        }
+
+        private static Dictionary<string, string> ReadDeleted(string root)
+        {
+            Dictionary<string, string> map =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string file = DeletedFile(root);
+                if (!File.Exists(file)) return map;
+                foreach (string raw in File.ReadAllLines(file))
+                {
+                    string line = (raw ?? "").Trim();
+                    int tab = line.IndexOf('\t');
+                    if (tab <= 0) continue;
+                    string stamp = line.Substring(0, tab).Trim();
+                    string key = SafeName(line.Substring(tab + 1).Trim());
+                    if (stamp.Length > 0) map[key] = stamp;
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        private static void WriteDeleted(string root, Dictionary<string, string> map)
+        {
+            try
+            {
+                string file = DeletedFile(root);
+                if (map == null || map.Count == 0)
+                {
+                    if (File.Exists(file)) File.Delete(file);
+                    return;
+                }
+                Directory.CreateDirectory(root);
+                StringBuilder sb = new StringBuilder();
+                List<string> keys = new List<string>(map.Keys);
+                keys.Sort(StringComparer.OrdinalIgnoreCase);
+                foreach (string key in keys)
+                    sb.AppendLine(map[key] + "\t" + key);
+                File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        /// <summary>Fingerprint recorded for an explicitly deleted backup, or "".</summary>
+        public static string DeletedStamp(string root, string profile)
+        {
+            if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(profile)) return "";
+            string stamp;
+            return ReadDeleted(root).TryGetValue(SafeName(profile), out stamp) ? stamp : "";
+        }
+
+        /// <summary>True when auto-backup must not recreate a backup for this exact content.</summary>
+        public static bool IsDeletedSuppressed(string root, string profile, string stamp)
+        {
+            if (string.IsNullOrEmpty(stamp)) return false;
+            return string.Equals(DeletedStamp(root, profile), stamp, StringComparison.Ordinal);
+        }
+
+        /// <summary>Records that `stamp` content was deliberately deleted for this profile.</summary>
+        public static void RecordDeleted(string root, string profile, string stamp)
+        {
+            if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(profile) ||
+                string.IsNullOrEmpty(stamp)) return;
+            Dictionary<string, string> map = ReadDeleted(root);
+            map[SafeName(profile)] = stamp;
+            WriteDeleted(root, map);
+        }
+
+        /// <summary>Forgets a profile's tombstone (a fresh backup exists again).</summary>
+        public static void ClearDeleted(string root, string profile)
+        {
+            if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(profile)) return;
+            Dictionary<string, string> map = ReadDeleted(root);
+            if (map.Remove(SafeName(profile))) WriteDeleted(root, map);
+        }
+
+        /// <summary>Moves a tombstone to a profile's new name after a rename.</summary>
+        public static void RenameDeleted(string root, string oldProfile, string newProfile)
+        {
+            string stamp = DeletedStamp(root, oldProfile);
+            if (stamp.Length == 0) return;
+            ClearDeleted(root, oldProfile);
+            RecordDeleted(root, newProfile, stamp);
         }
 
         /// <summary>True only for snapshots\&lt;profile&gt;\&lt;snapshot&gt; with our metadata.</summary>

@@ -600,6 +600,10 @@ namespace SaveDeck
             {
                 foreach (BackupInfo info in SelectSyncSnapshots(SaveBackups.List(backupRoot, profile)))
                 {
+                    // Explicitly deleted content is never uploaded, even if a stale
+                    // local copy is somehow back on disk.
+                    if (info.IsLatest && SaveBackups.IsDeletedSuppressed(backupRoot, profile, info.Stamp))
+                        continue;
                     if (progress != null) progress("Uploading " + profile + " backup from " + info.CreatedText + "...");
                     total += UploadSnapshotLocal(cfg, info, progress);
                 }
@@ -876,7 +880,10 @@ namespace SaveDeck
             if (existing != null &&
                 (string.IsNullOrEmpty(existing.Stamp) || string.IsNullOrEmpty(cloud.Stamp) ||
                  string.Equals(existing.Stamp, cloud.Stamp, StringComparison.Ordinal)))
+            {
+                SaveBackups.ClearDeleted(backupRoot, profile);
                 return existing;
+            }
             if (existing != null && !SaveBackups.IsRollingName(snapName))
             {
                 // Same legacy folder name, different content (clock collision on another PC):
@@ -942,6 +949,10 @@ namespace SaveDeck
                     local = imported;
                 }
                 local.CloudOnly = false;
+                // Explicit user restore: this content is wanted locally again, so any
+                // deleted-backup tombstone for it is lifted (otherwise migration
+                // could later treat the imported copy as resurrected deleted content).
+                SaveBackups.ClearDeleted(backupRoot, profile);
                 return local;
             }
             catch
@@ -1361,6 +1372,22 @@ namespace SaveDeck
 
             foreach (KeyValuePair<string, string> entry in local)
             {
+                // Deleted-backup tombstone: a snapshot whose exact content the user
+                // deleted must not be mirrored anywhere, even if a stale local copy
+                // is still on disk. Remove any mirror copy and move on.
+                string[] keyParts = entry.Key.Split('\\');
+                if (keyParts.Length == 2 &&
+                    string.Equals(keyParts[1], SaveBackups.LatestName, StringComparison.OrdinalIgnoreCase))
+                {
+                    BackupInfo localInfo = SaveBackups.Read(entry.Value);
+                    if (localInfo != null && SaveBackups.IsDeletedSuppressed(
+                            backupRoot, keyParts[0], localInfo.Stamp))
+                    {
+                        string staleDest = Path.Combine(mirrorSnapshots, entry.Key);
+                        try { FileUtil.DeleteTreeSafe(staleDest); } catch { }
+                        continue;
+                    }
+                }
                 string existingDir;
                 if (existing.TryGetValue(entry.Key, out existingDir) &&
                     SameSnapshotStamp(entry.Value, existingDir)) continue;
@@ -1377,6 +1404,14 @@ namespace SaveDeck
                         FileUtil.DeleteTreeSafe(tmp);
                         throw new CloudException("The backup \"" + entry.Key +
                             "\" could not be copied to the external drive (incomplete). Nothing else was changed.");
+                    }
+                    // Re-verify the source still exists right before swapping in: if the
+                    // user deleted this backup while the copy was being made, the
+                    // mirror copy must not appear after the delete.
+                    if (!Directory.Exists(entry.Value))
+                    {
+                        FileUtil.DeleteTreeSafe(tmp);
+                        continue;
                     }
                     // Verified copy ready: replace any older mirror copy of this snapshot.
                     if (Directory.Exists(dest)) FileUtil.DeleteTreeSafe(dest);
@@ -1576,7 +1611,14 @@ namespace SaveDeck
             if (Interlocked.Exchange(ref uploadQueued, 1) == 1) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { UploadSnapshotLocal(snapshotCfg, snapshotInfo, null); }
+                // The backup may have been deleted while this job waited in the queue:
+                // never upload a snapshot that no longer exists locally.
+                try
+                {
+                    if (snapshotInfo != null && !string.IsNullOrEmpty(snapshotInfo.Dir) &&
+                        Directory.Exists(snapshotInfo.Dir))
+                        UploadSnapshotLocal(snapshotCfg, snapshotInfo, null);
+                }
                 catch (Exception ex) { LogCloud(ex); }
                 finally { Interlocked.Exchange(ref uploadQueued, 0); }
             });
@@ -1593,6 +1635,10 @@ namespace SaveDeck
             {
                 foreach (BackupInfo info in SelectSyncSnapshots(SaveBackups.List(backupRoot, profile)))
                 {
+                    // Explicitly deleted content is never uploaded, even if a stale
+                    // local copy is somehow back on disk.
+                    if (info.IsLatest && SaveBackups.IsDeletedSuppressed(backupRoot, profile, info.Stamp))
+                        continue;
                     if (progress != null) progress("Uploading " + profile + " backup from " + info.CreatedText + "...");
                     total += UploadSnapshotInternal(cfg, info, progress, folders, listings);
                 }
@@ -1609,7 +1655,14 @@ namespace SaveDeck
             if (Interlocked.Exchange(ref uploadQueued, 1) == 1) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { UploadSnapshot(snapshotCfg, snapshotInfo, null); }
+                // The backup may have been deleted while this job waited in the queue:
+                // never upload a snapshot that no longer exists locally.
+                try
+                {
+                    if (snapshotInfo != null && !string.IsNullOrEmpty(snapshotInfo.Dir) &&
+                        Directory.Exists(snapshotInfo.Dir))
+                        UploadSnapshot(snapshotCfg, snapshotInfo, null);
+                }
                 catch (Exception ex) { LogCloud(ex); }
                 finally { Interlocked.Exchange(ref uploadQueued, 0); }
             });

@@ -692,6 +692,15 @@ namespace SaveDeck
             }
 
             string stamp = SaveBackups.Fingerprint(pi.TitleDir);
+            // Deleted-backup tombstone: the user deliberately deleted this exact save
+            // content, so no automatic path (startup, idle, after game, before
+            // switch/delete) may resurrect it. Changed saves (new fingerprint) and
+            // manual backups are unaffected.
+            if (SaveBackups.IsDeletedSuppressed(BackupRoot, name, stamp))
+            {
+                attempt.Skipped = true;
+                return attempt;
+            }
             BackupInfo latest = SaveBackups.Latest(BackupRoot, name);
             if (latest != null && latest.Complete && latest.Stamp.Length > 0 && latest.Stamp == stamp)
             {
@@ -709,6 +718,8 @@ namespace SaveDeck
             if (!Config.BackupsEnabled) return false;
             ProfileInfo pi = GetProfile(name);
             if (pi == null || pi.TitleDir == null || !pi.SavesHaveFiles || pi.SavesBroken) return false;
+            if (SaveBackups.IsDeletedSuppressed(BackupRoot, name,
+                    SaveBackups.Fingerprint(pi.TitleDir))) return false;
             BackupInfo latest = SaveBackups.Latest(BackupRoot, name);
             if (latest == null || latest.Stamp.Length == 0) return true;
             return !string.Equals(latest.Stamp, SaveBackups.Fingerprint(pi.TitleDir),
@@ -882,6 +893,32 @@ namespace SaveDeck
         }
 
         /// <summary>
+        /// Fingerprint to tombstone when a backup is deleted: the profile's current
+        /// save fingerprint when the profile still exists (that is the content auto
+        /// paths would recreate), otherwise the deleted snapshot's own stamp.
+        /// </summary>
+        private string DeletionSuppressStamp(BackupInfo backup, string owner)
+        {
+            try
+            {
+                ProfileInfo pi = !string.IsNullOrEmpty(owner) ? GetProfile(owner) : null;
+                if (pi != null && pi.TitleDir != null && pi.SavesHaveFiles)
+                {
+                    string fp = SaveBackups.Fingerprint(pi.TitleDir);
+                    if (!string.IsNullOrEmpty(fp)) return fp;
+                }
+            }
+            catch { }
+            return backup != null ? (backup.Stamp ?? "") : "";
+        }
+
+        private void RecordDeletedBackup(BackupInfo backup, string owner)
+        {
+            if (backup == null || string.IsNullOrEmpty(owner) || !backup.IsLatest) return;
+            SaveBackups.RecordDeleted(BackupRoot, owner, DeletionSuppressStamp(backup, owner));
+        }
+
+        /// <summary>
         /// Permanently removes one snapshot everywhere it exists: its Google Drive copy
         /// (when there is one) and its local managed copy. The cloud copy goes first, so
         /// if Drive cannot be reached the local copy is left intact for a retry. A
@@ -900,6 +937,7 @@ namespace SaveDeck
                     throw new InvalidOperationException(
                         "That cloud backup could not be found in Google Drive. Nothing was deleted.");
                 CloudSync.DeleteExternalSnapshot(Config, backup);
+                RecordDeletedBackup(backup, backup.Profile);
                 return;
             }
 
@@ -924,6 +962,7 @@ namespace SaveDeck
                 ? backup.Profile
                 : Path.GetFileName(Path.GetDirectoryName(backup.Dir.TrimEnd('\\')));
             if (!string.IsNullOrEmpty(owner)) SaveBackups.PruneEmptyProfileFolder(BackupRoot, owner);
+            RecordDeletedBackup(backup, owner);
         }
 
         /// <summary>
@@ -947,6 +986,10 @@ namespace SaveDeck
             removed += CloudSync.DeleteAllCloudSnapshots(Config, name);
             removed += CloudSync.DeleteAllExternalSnapshots(Config, name);
             SaveBackups.PruneEmptyProfileFolder(BackupRoot, name);
+            // Delete-all is explicit for the profile as a whole: tombstone the current
+            // save content so no automatic path recreates any of it. (DeleteBackup
+            // above already records for "latest"; this also covers legacy-only sets.)
+            SaveBackups.RecordDeleted(BackupRoot, name, DeletionSuppressStamp(null, name));
             return removed;
         }
 
@@ -1250,12 +1293,33 @@ namespace SaveDeck
                     File.Copy(srcIni, Path.Combine(destTitle, "settings.ini"), true);
                     try { bytes += new FileInfo(srcIni).Length; } catch { }
                 }
+
+                // A duplicate must be a fully independent profile: private files only,
+                // never a link into the source (or anywhere else), and its saves must
+                // resolve to its own folder.
+                string destDir = Path.Combine(ProfilesDir, destName);
+                if (FileUtil.CountReparsePoints(destDir) > 0)
+                    throw new IOException("The duplicate would contain a link instead of private files, so it was discarded.");
+                string srcResolved = FileUtil.ResolveFinal(Path.Combine(sourceTitle, "saves"));
+                string destResolved = FileUtil.ResolveFinal(Path.Combine(destTitle, "saves"));
+                if (!string.IsNullOrEmpty(srcResolved) && !string.IsNullOrEmpty(destResolved) &&
+                    string.Equals(srcResolved.TrimEnd('\\'), destResolved.TrimEnd('\\'),
+                        StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("The duplicate would share the source profile's save folder, so it was discarded.");
             }
             catch
             {
                 try { FileUtil.DeleteTreeSafe(Path.Combine(ProfilesDir, destName)); } catch { }
                 throw;
             }
+
+            // Independence also covers backups: the duplicate starts with NO backup
+            // entry of its own (nothing is synced or inherited from the source
+            // profile). Its birth content is tombstoned, so automatic backup paths
+            // stay away until this profile's saves actually change; a manual backup
+            // works at any time and clears the tombstone.
+            SaveBackups.RecordDeleted(BackupRoot, destName,
+                SaveBackups.Fingerprint(Path.Combine(ProfilesDir, destName, TitleId)));
             return bytes;
         }
 
@@ -1318,6 +1382,7 @@ namespace SaveDeck
             try
             {
                 string root = BackupRoot;
+                SaveBackups.RenameDeleted(root, oldName, newName);
                 string srcDir = SaveBackups.ProfileRoot(root, oldName);
                 string dstDir = SaveBackups.ProfileRoot(root, newName);
                 if (!Directory.Exists(srcDir)) return;
