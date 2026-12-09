@@ -24,6 +24,8 @@ namespace SaveDeck
     {
         public const string Scope = "https://www.googleapis.com/auth/drive.file";
         public const string RootFolderName = "SaveDeck Backups";
+        /// <summary>How many newest snapshots are kept per profile in Drive (older ones are deleted there).</summary>
+        public const int CloudKeep = 3;
         // Developer-registered Desktop OAuth client, embedded so end users only click
         // the Google button and sign in in the browser. Fill these in before release;
         // per-user settings (if set) override them.
@@ -164,14 +166,45 @@ namespace SaveDeck
         /// <summary>Uploads one local snapshot folder to Drive. Returns files uploaded (new/changed).</summary>
         public static int UploadSnapshot(AppConfig cfg, BackupInfo info, Action<string> progress)
         {
+            return UploadSnapshotInternal(cfg, info, progress,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase));
+        }
+
+        private static int UploadSnapshotInternal(AppConfig cfg, BackupInfo info, Action<string> progress,
+            Dictionary<string, string> folders, Dictionary<string, FolderListing> listings)
+        {
             if (!IsSignedIn(cfg)) throw new CloudException("Not signed in to Google Drive.");
             if (info == null || string.IsNullOrEmpty(info.Dir) || !Directory.Exists(info.Dir))
                 throw new CloudException("The backup folder was not found.");
 
             string rootId = EnsureRootFolder(cfg);
-            Dictionary<string, string> folders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string profileId = EnsureFolder(cfg, info.Profile, rootId, folders);
             string snapId = EnsureFolder(cfg, Path.GetFileName(info.Dir.TrimEnd('\\')), profileId, folders);
+
+            // Whole-snapshot skip: if Drive already holds this exact snapshot (same
+            // fingerprint in its backup.ini), there is nothing to upload.
+            string localStamp = !string.IsNullOrEmpty(info.Stamp)
+                ? info.Stamp
+                : ReadStamp(Path.Combine(info.Dir, SaveBackups.MetaName));
+            FolderListing snapListing = LoadListing(cfg, snapId, listings);
+            string remoteStamp = "";
+            string remoteMetaId;
+            if (localStamp.Length > 0 && snapListing.IdByName.TryGetValue(SaveBackups.MetaName, out remoteMetaId))
+            {
+                try
+                {
+                    string text = ApiRequest(cfg, "GET",
+                        "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(remoteMetaId) + "?alt=media", null, null);
+                    remoteStamp = ReadStampText(text);
+                }
+                catch { }
+            }
+            if (localStamp.Length > 0 && remoteStamp == localStamp)
+            {
+                PruneRemoteSnapshots(cfg, profileId);
+                return 0;
+            }
 
             int uploaded = 0;
             string[] files = Directory.GetFiles(info.Dir, "*", SearchOption.AllDirectories);
@@ -187,10 +220,99 @@ namespace SaveDeck
                     foreach (string seg in dirRel.Split('\\'))
                         if (seg.Length > 0) parent = EnsureFolder(cfg, seg, parent, folders);
                 }
-                if (UploadFile(cfg, file, Path.GetFileName(file), parent)) uploaded++;
+                string fileName = Path.GetFileName(file);
+                FolderListing listing = LoadListing(cfg, parent, listings);
+                string existingId;
+                long existingSize;
+                if (!listing.IdByName.TryGetValue(fileName, out existingId)) existingId = "";
+                if (!listing.SizeByName.TryGetValue(fileName, out existingSize)) existingSize = -1;
+                if (UploadFile(cfg, file, fileName, parent, existingId, existingSize))
+                {
+                    uploaded++;
+                    listing.IdByName[fileName] = "uploaded";
+                    try { listing.SizeByName[fileName] = new FileInfo(file).Length; } catch { }
+                }
             }
+            PruneRemoteSnapshots(cfg, profileId);
             try { cfg.Save(AppPaths.ConfigFile); } catch { }
             return uploaded;
+        }
+
+        private sealed class FolderListing
+        {
+            public readonly Dictionary<string, string> IdByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public readonly Dictionary<string, long> SizeByName = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static FolderListing LoadListing(AppConfig cfg, string parentId, Dictionary<string, FolderListing> cache)
+        {
+            FolderListing hit;
+            if (cache != null && cache.TryGetValue(parentId, out hit) && hit != null) return hit;
+            FolderListing listing = new FolderListing();
+            try
+            {
+                string q = "'" + EscapeDriveQuery(parentId) + "' in parents and trashed = false";
+                string url = "https://www.googleapis.com/drive/v3/files?fields=files(id,name,size)&pageSize=1000&q=" +
+                             Uri.EscapeDataString(q);
+                string body = ApiRequest(cfg, "GET", url, null, null);
+                foreach (Match obj in Regex.Matches(body, "\\{[^{}]*\\}"))
+                {
+                    string id = JsonString(obj.Value, "id");
+                    string name = JsonString(obj.Value, "name");
+                    if (id.Length == 0 || name.Length == 0) continue;
+                    listing.IdByName[name] = id;
+                    listing.SizeByName[name] = JsonLong(obj.Value, "size");
+                }
+            }
+            catch { }
+            if (cache != null) cache[parentId] = listing;
+            return listing;
+        }
+
+        private static void PruneRemoteSnapshots(AppConfig cfg, string profileId)
+        {
+            try
+            {
+                string q = "'" + EscapeDriveQuery(profileId) +
+                           "' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
+                string url = "https://www.googleapis.com/drive/v3/files?fields=files(id,name)&pageSize=1000&q=" +
+                             Uri.EscapeDataString(q);
+                string body = ApiRequest(cfg, "GET", url, null, null);
+                List<string[]> items = new List<string[]>();
+                foreach (Match obj in Regex.Matches(body, "\\{[^{}]*\\}"))
+                {
+                    string id = JsonString(obj.Value, "id");
+                    string name = JsonString(obj.Value, "name");
+                    if (id.Length > 0 && name.Length > 0) items.Add(new string[] { id, name });
+                }
+                items.Sort(delegate(string[] a, string[] b)
+                {
+                    return string.Compare(b[1], a[1], StringComparison.OrdinalIgnoreCase);
+                });
+                for (int i = CloudKeep; i < items.Count; i++)
+                {
+                    try
+                    {
+                        ApiRequest(cfg, "DELETE",
+                            "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(items[i][0]), null, null);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static string ReadStamp(string metaPath)
+        {
+            try { return ReadStampText(File.ReadAllText(metaPath)); }
+            catch { return ""; }
+        }
+
+        private static string ReadStampText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            Match m = Regex.Match(text, "(?m)^stamp=(.+)$");
+            return m.Success ? m.Groups[1].Value.Trim() : "";
         }
 
         /// <summary>
@@ -243,7 +365,11 @@ namespace SaveDeck
 
             string destSnap = Path.Combine(cfg.CloudDrivePath, RootFolderName,
                 SaveBackups.SafeName(info.Profile), Path.GetFileName(info.Dir.TrimEnd('\\')));
-            if (File.Exists(Path.Combine(destSnap, SaveBackups.MetaName))) return 0;
+            if (File.Exists(Path.Combine(destSnap, SaveBackups.MetaName)))
+            {
+                PruneLocalSnapshots(cfg, info.Profile);
+                return 0;
+            }
 
             int copied = 0;
             string[] files = Directory.GetFiles(info.Dir, "*", SearchOption.AllDirectories);
@@ -257,7 +383,24 @@ namespace SaveDeck
                 File.Copy(file, dest, true);
                 copied++;
             }
+            PruneLocalSnapshots(cfg, info.Profile);
             return copied;
+        }
+
+        /// <summary>Keeps only the newest CloudKeep snapshot folders per profile in the Drive folder mirror.</summary>
+        internal static void PruneLocalSnapshots(AppConfig cfg, string profile)
+        {
+            try
+            {
+                if (cfg == null || string.IsNullOrEmpty(cfg.CloudDrivePath) || string.IsNullOrEmpty(profile)) return;
+                string profDir = Path.Combine(cfg.CloudDrivePath, RootFolderName, SaveBackups.SafeName(profile));
+                if (!Directory.Exists(profDir)) return;
+                string[] dirs = Directory.GetDirectories(profDir);
+                Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < dirs.Length - CloudKeep; i++)
+                    FileUtil.DeleteTreeSafe(dirs[i]);
+            }
+            catch { }
         }
 
         /// <summary>Copies every managed local snapshot into the Drive folder mirror.</summary>
@@ -268,11 +411,15 @@ namespace SaveDeck
             int total = 0;
             foreach (string profile in SaveBackups.Profiles(backupRoot))
             {
+                int taken = 0;
                 foreach (BackupInfo info in SaveBackups.List(backupRoot, profile))
                 {
+                    if (taken >= CloudKeep) break;
+                    taken++;
                     if (progress != null) progress("Uploading " + profile + " backup from " + info.CreatedText + "...");
                     total += UploadSnapshotLocal(cfg, info, progress);
                 }
+                PruneLocalSnapshots(cfg, profile);
             }
             return total;
         }
@@ -292,17 +439,22 @@ namespace SaveDeck
             });
         }
 
-        /// <summary>Uploads every managed local snapshot (skips files already identical in Drive).</summary>
+        /// <summary>Uploads the newest CloudKeep snapshots per profile (skips ones already identical in Drive).</summary>
         public static int UploadAll(AppConfig cfg, string backupRoot, Action<string> progress)
         {
             if (!IsSignedIn(cfg)) throw new CloudException("Not signed in to Google Drive.");
             int total = 0;
+            Dictionary<string, string> folders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, FolderListing> listings = new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase);
             foreach (string profile in SaveBackups.Profiles(backupRoot))
             {
+                int taken = 0;
                 foreach (BackupInfo info in SaveBackups.List(backupRoot, profile))
                 {
+                    if (taken >= CloudKeep) break;
+                    taken++;
                     if (progress != null) progress("Uploading " + profile + " backup from " + info.CreatedText + "...");
-                    total += UploadSnapshot(cfg, info, progress);
+                    total += UploadSnapshotInternal(cfg, info, progress, folders, listings);
                 }
             }
             return total;
@@ -492,23 +644,11 @@ namespace SaveDeck
             return id;
         }
 
-        private static bool UploadFile(AppConfig cfg, string localPath, string fileName, string parentId)
+        private static bool UploadFile(AppConfig cfg, string localPath, string fileName, string parentId,
+            string existingId, long existingSize)
         {
             byte[] bytes = File.ReadAllBytes(localPath);
-            string existingId = "";
-            long existingSize = -1;
-            try
-            {
-                string q = "name = '" + EscapeDriveQuery(fileName) +
-                           "' and '" + EscapeDriveQuery(parentId) + "' in parents and trashed = false";
-                string url = "https://www.googleapis.com/drive/v3/files?fields=files(id,name,size)&pageSize=10&q=" +
-                             Uri.EscapeDataString(q);
-                string body = ApiRequest(cfg, "GET", url, null, null);
-                existingId = JsonString(body, "id");
-                existingSize = JsonLong(body, "size");
-            }
-            catch { }
-
+            if (existingId == null) existingId = "";
             if (existingId.Length > 0 && existingSize == bytes.Length) return false;
 
             string boundary = "SaveDeckBoundary" + Guid.NewGuid().ToString("N");

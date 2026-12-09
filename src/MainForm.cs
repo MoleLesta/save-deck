@@ -12,8 +12,8 @@ namespace SaveDeck
     public sealed partial class MainForm : Form
     {
         private static readonly string[] Modes = new string[] { "windowed", "fullscreen" };
-        private const int RightColumnWidth = 372;
-        private const int ActiveCardHeight = 290;
+        private const int RightColumnWidth = 400;
+        private const int ActiveCardHeight = 306;
         private const int StatusHeight = 44;
 
         private AppConfig config;
@@ -134,8 +134,8 @@ namespace SaveDeck
             Font = Theme.Body;
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
-            ClientSize = new Size(1180, 860);
-            MinimumSize = new Size(980, 640);
+            ClientSize = new Size(1320, 900);
+            MinimumSize = new Size(1040, 700);
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
             DoubleBuffered = true;
@@ -256,17 +256,17 @@ namespace SaveDeck
 
             list = new ProfileListView();
             list.Dock = DockStyle.Fill;
-            list.Columns.Add("Profile", 190);
-            list.Columns.Add("Active", 80);
-            list.Columns.Add("Saves", 78);
-            list.Columns.Add("Storage", 90);
-            list.Columns.Add("Size", 70);
-            list.Columns.Add("Newest story save", 160);
+            list.Columns.Add("Profile", 170);
+            list.Columns.Add("Active", 72);
+            list.Columns.Add("Saves", 72);
+            list.Columns.Add("Storage", 84);
+            list.Columns.Add("Size", 64);
+            list.Columns.Add("Newest story save", 220);
             list.Resize += delegate
             {
-                int fixedWidth = 190 + 80 + 78 + 90 + 70;
+                int fixedWidth = 170 + 72 + 72 + 84 + 64;
                 int last = list.ClientSize.Width - fixedWidth - 4;
-                if (last > 90) list.Columns[5].Width = last;
+                if (last > 140) list.Columns[5].Width = last;
             };
             layout.Controls.Add(list, 0, 1);
             profilesCard.Controls.Add(layout);
@@ -332,7 +332,7 @@ namespace SaveDeck
 
             storagePill = new Pill();
             storagePill.SetState("STORAGE -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
-            storagePill.SetBounds(164, 140, 160, 24);
+            storagePill.SetBounds(164, 140, 196, 24);
             activeCard.Controls.Add(storagePill);
 
             activeSizeLabel = new Label();
@@ -341,7 +341,7 @@ namespace SaveDeck
             activeSizeLabel.ForeColor = Theme.Muted;
             activeSizeLabel.BackColor = Color.Transparent;
             activeSizeLabel.AutoEllipsis = true;
-            activeSizeLabel.SetBounds(18, 170, 320, 18);
+            activeSizeLabel.SetBounds(18, 168, 364, 34);
             activeCard.Controls.Add(activeSizeLabel);
 
             activeHint = new Label();
@@ -349,7 +349,7 @@ namespace SaveDeck
             activeHint.Font = Theme.Small;
             activeHint.ForeColor = Theme.Faint;
             activeHint.BackColor = Color.Transparent;
-            activeHint.SetBounds(18, 190, 320, 18);
+            activeHint.SetBounds(18, 206, 364, 18);
             activeCard.Controls.Add(activeHint);
 
             setActiveButton = new ModernButton();
@@ -573,8 +573,8 @@ namespace SaveDeck
             activeAvatar.SetBounds(18, 34, 58, 58);
             activeLabel.SetBounds(90, 36, iw - 72, 28);
             activePathLabel.SetBounds(90, 66, iw - 72, 30);
-            activeSizeLabel.SetBounds(18, 170, iw, 18);
-            activeHint.SetBounds(18, 190, iw, 18);
+            activeSizeLabel.SetBounds(18, 168, iw, 34);
+            activeHint.SetBounds(18, 206, iw, 18);
             setActiveButton.SetBounds(18, ActiveCardHeight - 80, iw, 38);
             openDataButton.SetBounds(18, ActiveCardHeight - 38, iw, 32);
             backupsButton.SetBounds(RightColumnWidth - 18 - 96, 10, 96, 26);

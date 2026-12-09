@@ -794,6 +794,18 @@ namespace SaveDeck
             Check(CloudSync.UploadSnapshotLocal(mirrorCfg, mirrorInfo, null) == 0,
                 "folder mirror skips a snapshot already copied");
 
+            for (int i = 1; i <= 3; i++)
+            {
+                string fake = Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha",
+                    "20200101-00000" + i + "-000");
+                Directory.CreateDirectory(fake);
+                File.WriteAllText(Path.Combine(fake, "backup.ini"), "fake");
+            }
+            CloudSync.PruneLocalSnapshots(mirrorCfg, "Alpha");
+            Check(Directory.GetDirectories(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha")).Length == 3 &&
+                  !Directory.Exists(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha", "20200101-000001-000")),
+                "cloud mirror keeps only the newest 3 snapshots");
+
             Console.WriteLine("Profile separation (no shared aliases)");
             string nameError;
             Check(!Manager.IsValidProfileName(".hidden", out nameError) &&

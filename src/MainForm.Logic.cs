@@ -563,7 +563,7 @@ namespace SaveDeck
                             ListViewItem it = FindItem(sp);
                             if (it != null && it.SubItems.Count > 4) it.SubItems[4].Text = sp.SizeText;
                             if (string.Equals(sp.Name, manager.ActiveProfile(), StringComparison.OrdinalIgnoreCase))
-                                activeSizeLabel.Text = "Save data: " + SaveDataText(sp) + NewestSaveSuffix(sp);
+                                activeSizeLabel.Text = ActiveSummaryText(sp);
                         }));
                     }
                     catch { }
@@ -621,6 +621,15 @@ namespace SaveDeck
             if (!pi.StorageHaveFiles) return text + "  -  storage is empty";
             if (pi.IsLinked) return text + "  -  linked, not a private copy";
             return text;
+        }
+
+        /// <summary>Two-line active-card summary: size/state, then the newest-save line.</summary>
+        private static string ActiveSummaryText(ProfileInfo pi)
+        {
+            if (pi == null) return "";
+            string line = NewestSaveSuffix(pi).Trim();
+            if (line.StartsWith("-")) line = line.Substring(1).Trim();
+            return "Save data: " + SaveDataText(pi) + (line.Length > 0 ? "\r\n" + line : "");
         }
 
         /// <summary>
@@ -707,14 +716,13 @@ namespace SaveDeck
                     SetDataPill(storagePill, "STORAGE", pi.HasStorage, pi.StorageHaveFiles, pi.StorageBroken,
                         pi.StorageLinked || pi.TitleLinked || pi.IsShared);
                 }
-                activeSizeLabel.Text = (pi == null ? "" : "Save data: " + SaveDataText(pi)) +
-                    NewestSaveSuffix(pi);
+                activeSizeLabel.Text = pi == null ? "" : ActiveSummaryText(pi);
                 activeHeaderPill.SetState("ACTIVE: " + active.ToUpperInvariant(), tone, Theme.Tint(tone, 22), tone);
             }
 
             activeStatePill.Width = Math.Min(140, Math.Max(96, activeStatePill.PreferredWidth()));
             savesPill.Width = 138;
-            storagePill.Width = 160;
+            storagePill.Width = 196;
             LayoutHeader();
         }
 
@@ -813,7 +821,7 @@ namespace SaveDeck
                             SetStatus(pi.Name + "  -  " + SaveDataText(pi) + NewestSaveSuffix(pi) + "  -  " + pi.Dir,
                                 pi.SavesBroken || pi.IsShared ? Theme.Red : pi.IsLinked ? Theme.Violet : pi.SaveReady ? Theme.Cyan : Theme.Amber, false);
                         if (string.Equals(pi.Name, manager.ActiveProfile(), StringComparison.OrdinalIgnoreCase))
-                            activeSizeLabel.Text = "Save data: " + SaveDataText(pi) + NewestSaveSuffix(pi);
+                            activeSizeLabel.Text = ActiveSummaryText(pi);
                     }));
                 }
                 catch { }
