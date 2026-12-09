@@ -278,9 +278,13 @@ namespace SaveDeck
             public bool IsPlaceholder;
             public bool Expanded;
             public string Title = "";
+            /// <summary>Profile rows: the labelled "Local: ..." status. Snapshot rows: size/files.</summary>
             public string Sub = "";
+            /// <summary>Profile rows: the labelled "Cloud: ..." status. Snapshot rows: the Drive chip.</summary>
             public string Chip = "";
-            /// <summary>0 none, 1 green (in Drive), 2 amber (not in Drive), 3 faint.</summary>
+            /// <summary>Local-status tone for profile rows: 1 green (has backups), 2 amber (none yet), 3 faint.</summary>
+            public int LocalKind;
+            /// <summary>Cloud tone: 1 green (in Drive / signed in), 2 amber (pending / not connected), 3 faint.</summary>
             public int ChipKind;
         }
 
@@ -304,18 +308,18 @@ namespace SaveDeck
             return File.Exists(Path.Combine(dest, SaveBackups.MetaName));
         }
 
-        /// <summary>Short cloud affirmation for a profile node, e.g. "Drive ✓ all uploaded".</summary>
+        /// <summary>Short cloud affirmation for a profile row, e.g. "Cloud: ✓ all in Drive".</summary>
         private string CloudSummary(ProfileStatus st)
         {
-            if (!CloudConnected()) return "Drive: not connected";
+            if (!CloudConnected()) return "Cloud: not connected";
             if (CloudFolderMode())
             {
-                if (st.Backups.Count == 0) return "Drive: -";
-                if (st.Uploaded >= st.Backups.Count) return "Drive ✓ all uploaded";
-                if (st.Uploaded <= 0) return "Drive: not uploaded";
-                return "Drive ✓ " + st.Uploaded + "/" + st.Backups.Count;
+                if (st.Backups.Count == 0) return "Cloud: -";
+                if (st.Uploaded >= st.Backups.Count) return "Cloud: ✓ all in Drive";
+                if (st.Uploaded <= 0) return "Cloud: not uploaded";
+                return "Cloud: " + st.Uploaded + "/" + st.Backups.Count + " in Drive";
             }
-            return "Drive ✓ signed in";
+            return "Cloud: ✓ signed in";
         }
 
         /// <summary>Longer cloud affirmation for the details pane.</summary>
@@ -758,18 +762,27 @@ namespace SaveDeck
             row.Status = st;
             row.Expanded = expanded;
             row.Title = st.Name + (st.IsActive ? "  ● active" : !st.Exists ? "  (deleted)" : "");
-            row.Sub = st.Backups.Count == 0
-                ? "No local backups yet"
-                : st.Backups.Count + " local · newest " + st.Backups[0].Created.ToString("MM-dd HH:mm");
-            if (!CloudConnected()) { row.Chip = "DRIVE: NOT CONNECTED"; row.ChipKind = 2; }
+            // Local status (labelled, live): how many snapshots sit on this PC and how fresh the newest is.
+            if (st.Backups.Count == 0)
+            {
+                row.Sub = "Local: no backups yet";
+                row.LocalKind = st.Exists ? 2 : 3;
+            }
+            else
+            {
+                row.Sub = "Local: " + st.Backups.Count + " · newest " + st.Backups[0].Created.ToString("MM-dd HH:mm");
+                row.LocalKind = 1;
+            }
+            // Cloud status (labelled, live): Drive connection + upload state for this profile.
+            if (!CloudConnected()) { row.Chip = "Cloud: not connected"; row.ChipKind = 2; }
             else if (CloudFolderMode())
             {
-                if (st.Backups.Count == 0) { row.Chip = "DRIVE: —"; row.ChipKind = 3; }
-                else if (st.Uploaded >= st.Backups.Count) { row.Chip = "DRIVE ✓ UPLOADED"; row.ChipKind = 1; }
-                else if (st.Uploaded <= 0) { row.Chip = "DRIVE: NOT UPLOADED"; row.ChipKind = 2; }
-                else { row.Chip = "DRIVE ✓ " + st.Uploaded + "/" + st.Backups.Count; row.ChipKind = 1; }
+                if (st.Backups.Count == 0) { row.Chip = "Cloud: —"; row.ChipKind = 3; }
+                else if (st.Uploaded >= st.Backups.Count) { row.Chip = "Cloud: ✓ all in Drive"; row.ChipKind = 1; }
+                else if (st.Uploaded <= 0) { row.Chip = "Cloud: not uploaded"; row.ChipKind = 2; }
+                else { row.Chip = "Cloud: " + st.Uploaded + "/" + st.Backups.Count + " in Drive"; row.ChipKind = 2; }
             }
-            else { row.Chip = "DRIVE ✓ SIGNED IN"; row.ChipKind = 1; }
+            else { row.Chip = "Cloud: ✓ signed in"; row.ChipKind = 1; }
             return row;
         }
 
@@ -782,8 +795,8 @@ namespace SaveDeck
             row.Sub = b.SizeText + " • " + b.Files + (b.Files == 1 ? " file" : " files");
             if (CloudFolderMode())
             {
-                if (BackupInCloud(b, st != null ? st.Name : b.Profile)) { row.Chip = "DRIVE ✓"; row.ChipKind = 1; }
-                else { row.Chip = "NOT IN DRIVE"; row.ChipKind = 2; }
+                if (BackupInCloud(b, st != null ? st.Name : b.Profile)) { row.Chip = "CLOUD ✓"; row.ChipKind = 1; }
+                else { row.Chip = "NOT IN CLOUD"; row.ChipKind = 2; }
             }
             return row;
         }
@@ -926,7 +939,7 @@ namespace SaveDeck
                 detailTitle.Text = b.CreatedText;
                 detailInfo.Text = "\"" + profileName + "\"\r\n\r\n" +
                                   b.SizeText + "  •  " + b.Files + (b.Files == 1 ? " file" : " files") +
-                                  "\r\n\r\nGoogle Drive\r\n" + CloudDetail(st, b);
+                                  "\r\n\r\nCloud status\r\n" + CloudDetail(st, b);
                 return;
             }
             if (st != null)
@@ -950,8 +963,8 @@ namespace SaveDeck
                 string profileLine = st.Exists
                     ? (st.IsActive ? "This is the active profile." : "Profile exists on this PC.")
                     : "This profile was deleted. Restoring any backup below recreates it.";
-                detailInfo.Text = "Local backups\r\n" + localLine +
-                                  "\r\n\r\nGoogle Drive\r\n" + cloudLine +
+                detailInfo.Text = "Local status\r\n" + localLine +
+                                  "\r\n\r\nCloud status\r\n" + cloudLine +
                                   "\r\n\r\n" + profileLine;
                 return;
             }
@@ -1310,9 +1323,10 @@ namespace SaveDeck
             string name = rowData.Status != null ? rowData.Status.Name : "";
             Color accent = Theme.NameColor(name);
 
-            // Status chip (right side), measured first so text can ellipsize around it.
+            // Snapshot rows carry a small cloud chip on the right. Profile rows instead
+            // show both labelled statuses (Local / Cloud) in their second line, so no chip.
             int chipW = 0;
-            if (!string.IsNullOrEmpty(rowData.Chip))
+            if (!isProfile && !string.IsNullOrEmpty(rowData.Chip))
             {
                 Size chipText = TextRenderer.MeasureText(rowData.Chip, Theme.SmallBold, new Size(600, 20), TextFormatFlags.NoPadding);
                 chipW = chipText.Width + 18;
@@ -1357,9 +1371,7 @@ namespace SaveDeck
                     TextRenderer.DrawText(g, rowData.Title, Theme.BodyBold,
                         new Rectangle(textX, card.Y + 5, textRight - textX, 20), titleColor,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
-                    TextRenderer.DrawText(g, rowData.Sub, Theme.Small,
-                        new Rectangle(textX, card.Y + 25, textRight - textX, 16), Theme.Muted,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                    DrawProfileStatusLine(g, textX, card.Y + 25, textRight, rowData);
                 }
             }
             else if (isBackup)
@@ -1379,6 +1391,41 @@ namespace SaveDeck
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
                 }
             }
+        }
+
+        /// <summary>
+        /// The two live statuses every profile row carries, side by side under its name:
+        /// "● Local: 10 backups · newest 12-09 15:00   ● Cloud: ✓ signed in". The local
+        /// segment keeps priority; the cloud segment ellipsizes if the row is narrow.
+        /// </summary>
+        private static void DrawProfileStatusLine(Graphics g, int x, int y, int right, BackupsDialog.BackupRow rowData)
+        {
+            int available = right - x;
+            if (available <= 40) return;
+
+            string local = rowData.Sub ?? "";
+            string cloud = rowData.Chip ?? "";
+
+            int localTextW = TextRenderer.MeasureText(local, Theme.Small, new Size(600, 16), TextFormatFlags.NoPadding).Width;
+            int localW = Math.Min(localTextW + 14, Math.Max(60, (int)(available * 0.62)));
+            DrawStatusSegment(g, x, y, localW, local, rowData.LocalKind);
+
+            int cloudX = x + localW + 14;
+            if (cloudX < right - 30)
+                DrawStatusSegment(g, cloudX, y, right - cloudX, cloud, rowData.ChipKind);
+        }
+
+        private static void DrawStatusSegment(Graphics g, int x, int y, int w, string text, int kind)
+        {
+            if (w <= 14 || string.IsNullOrEmpty(text)) return;
+            Color tone = kind == 1 ? Theme.Green
+                : kind == 2 ? Theme.Amber
+                : kind == 3 ? Theme.Faint : Theme.Muted;
+            Rectangle dot = new Rectangle(x, y + 5, 7, 7);
+            using (SolidBrush b = new SolidBrush(tone)) g.FillEllipse(b, dot);
+            TextRenderer.DrawText(g, text, Theme.Small,
+                new Rectangle(x + 12, y, w - 12, 16), Theme.Muted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         }
     }
 }
