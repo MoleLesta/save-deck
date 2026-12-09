@@ -372,7 +372,8 @@ namespace SaveDeck
                 RefreshCloudUi();
                 RefreshButtons();
                 SetStatus("Signed in to Google Drive" + (string.IsNullOrEmpty(email) ? "" : " as " + email) +
-                          ". New backups will upload automatically.", Theme.Green);
+                          ". Uploading existing backups...", Theme.Green);
+                CloudUploadAll();
                 return;
             }
 

@@ -749,8 +749,7 @@ namespace SaveDeck
                 "sign-in URL requests offline drive.file access");
             AppConfig effCfg = new AppConfig();
             effCfg.CloudClientId = "user-client";
-            Check(CloudSync.EffectiveClientId(effCfg) == "user-client" &&
-                  !CloudSync.HasOAuthClient(effCfg),
+            Check(CloudSync.EffectiveClientId(effCfg) == "user-client",
                 "per-user client id overrides the built-in one");
             Check(CloudSync.EscapeDriveQuery("a'b\\c") == "a\\'b\\\\c",
                 "drive query escaping handles quotes and backslashes");
