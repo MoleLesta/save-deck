@@ -154,56 +154,135 @@ namespace SaveDeck
             glyphFont.Dispose();
         }
 
+        // Official multicolor "G" geometry (48x48 viewBox paths), filled per segment:
+        // yellow base silhouette, then red top, green bottom-right, blue right + bar.
+        private const string GoogleGYellow = "M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.64 6.624 29.486 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z";
+        private const string GoogleGRed = "M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.64 6.624 29.486 4 24 4 16.318 4 9.656 8.337 6.306 14.691z";
+        private const string GoogleGGreen = "M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238C29.211 35.091 26.715 36 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z";
+        private const string GoogleGBlue = "M43.611 20.083H42V20H24v8h11.303c-.792 2.237-2.231 4.166-4.087 5.571-.001 0-.001 0-.001.001l6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z";
+
         private static void DrawGoogleG(Graphics g, Rectangle bounds, bool on)
         {
             int size = Math.Min(bounds.Width, bounds.Height) - 8;
             if (size < 8) size = 8;
-            int thick = Math.Max(2, (int)Math.Round(size * 0.36f));
-            int x = bounds.X + (bounds.Width - size) / 2;
-            int y = bounds.Y + (bounds.Height - size) / 2;
+            float scale = size / 48f;
+            float ox = bounds.X + (bounds.Width - size) / 2f;
+            float oy = bounds.Y + (bounds.Height - size) / 2f;
+            Color yellow = on ? Color.FromArgb(251, 188, 5) : Color.FromArgb(170, 170, 170);
             Color red = on ? Color.FromArgb(234, 67, 53) : Color.FromArgb(170, 170, 170);
-            Color yellow = on ? Color.FromArgb(251, 188, 5) : Color.FromArgb(165, 165, 165);
-            Color green = on ? Color.FromArgb(52, 168, 83) : Color.FromArgb(160, 160, 160);
-            Color blue = on ? Color.FromArgb(66, 133, 244) : Color.FromArgb(155, 155, 155);
-            // Filled ring sectors (flat radial edges), clockwise from the east axis:
-            // blue right side, green bottom-right, yellow bottom-left, red across the top.
-            // Sweeps overlap slightly so no hairline gaps show between segments.
-            FillRingSector(g, x, y, size, thick, 190f, 123f, red);
-            FillRingSector(g, x, y, size, thick, 110f, 83f, yellow);
-            FillRingSector(g, x, y, size, thick, 50f, 63f, green);
-            FillRingSector(g, x, y, size, thick, 310f, 100f, blue);
-            int barHeight = Math.Max(1, thick / 2);
-            // Clip the bar to the outer circle so its corners stay flush with the
-            // arc instead of protruding past the outline.
-            System.Drawing.Drawing2D.GraphicsState state = g.Save();
-            try
-            {
-                using (System.Drawing.Drawing2D.GraphicsPath clip = new System.Drawing.Drawing2D.GraphicsPath())
-                {
-                    clip.AddEllipse(x, y, Math.Max(1, size - 1), Math.Max(1, size - 1));
-                    g.SetClip(clip);
-                    using (SolidBrush b = new SolidBrush(blue))
-                        g.FillRectangle(b, x + size / 2, y + size / 2 - barHeight / 2, size / 2 + 1, barHeight);
-                }
-            }
-            finally { g.Restore(state); }
+            Color green = on ? Color.FromArgb(52, 168, 83) : Color.FromArgb(170, 170, 170);
+            Color blue = on ? Color.FromArgb(66, 133, 244) : Color.FromArgb(170, 170, 170);
+            FillSvgPath(g, GoogleGYellow, yellow, scale, ox, oy);
+            FillSvgPath(g, GoogleGRed, red, scale, ox, oy);
+            FillSvgPath(g, GoogleGGreen, green, scale, ox, oy);
+            FillSvgPath(g, GoogleGBlue, blue, scale, ox, oy);
         }
 
-        private static void FillRingSector(Graphics g, int x, int y, int size, int thick, float start, float sweep, Color color)
+        private static void FillSvgPath(Graphics g, string d, Color color, float scale, float ox, float oy)
         {
-            int inset = thick / 2;
-            Rectangle outer = new Rectangle(x, y, Math.Max(1, size - 1), Math.Max(1, size - 1));
-            int innerSize = Math.Max(1, size - thick);
-            int innerInset = (size - innerSize) / 2;
-            Rectangle inner = new Rectangle(x + innerInset, y + innerInset, Math.Max(1, innerSize - 1), Math.Max(1, innerSize - 1));
-            using (System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath())
+            using (System.Drawing.Drawing2D.GraphicsPath path = ParseSvgPath(d, scale, ox, oy))
+            using (SolidBrush b = new SolidBrush(color))
+                g.FillPath(b, path);
+        }
+
+        // Minimal SVG path parser for the logo paths above (M/H/V/C/c/S/s/L/l/Z).
+        private static System.Drawing.Drawing2D.GraphicsPath ParseSvgPath(string d, float scale, float ox, float oy)
+        {
+            System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
+            Func<float, float, PointF> pt = delegate(float x, float y) { return new PointF(ox + x * scale, oy + y * scale); };
+            float curX = 0, curY = 0, startX = 0, startY = 0;
+            float prevCx = 0, prevCy = 0;
+            bool hasPrevCubic = false;
+            char cmd = '\0';
+            int i = 0;
+            while (i < d.Length)
             {
-                path.AddArc(outer, start, sweep);
-                path.AddArc(inner, start + sweep, -sweep);
-                path.CloseFigure();
-                using (SolidBrush b = new SolidBrush(color))
-                    g.FillPath(b, path);
+                while (i < d.Length && (char.IsWhiteSpace(d[i]) || d[i] == ',')) i++;
+                if (i >= d.Length) break;
+                if (char.IsLetter(d[i]))
+                {
+                    cmd = d[i++];
+                    if (cmd == 'Z' || cmd == 'z')
+                    {
+                        path.CloseFigure();
+                        curX = startX; curY = startY;
+                        hasPrevCubic = false;
+                        continue;
+                    }
+                }
+                bool rel = char.IsLower(cmd);
+                char up = char.ToUpperInvariant(cmd);
+                if (up == 'M')
+                {
+                    float x = ReadNum(d, ref i), y = ReadNum(d, ref i);
+                    if (rel) { x += curX; y += curY; }
+                    curX = x; curY = y; startX = x; startY = y;
+                    path.StartFigure();
+                    path.AddLine(pt(curX, curY), pt(curX, curY));
+                    cmd = rel ? 'l' : 'L';
+                    hasPrevCubic = false;
+                }
+                else if (up == 'L')
+                {
+                    float x = ReadNum(d, ref i), y = ReadNum(d, ref i);
+                    if (rel) { x += curX; y += curY; }
+                    path.AddLine(pt(curX, curY), pt(x, y));
+                    curX = x; curY = y; hasPrevCubic = false;
+                }
+                else if (up == 'H')
+                {
+                    float x = ReadNum(d, ref i);
+                    if (rel) x += curX;
+                    path.AddLine(pt(curX, curY), pt(x, curY));
+                    curX = x; hasPrevCubic = false;
+                }
+                else if (up == 'V')
+                {
+                    float y = ReadNum(d, ref i);
+                    if (rel) y += curY;
+                    path.AddLine(pt(curX, curY), pt(curX, y));
+                    curY = y; hasPrevCubic = false;
+                }
+                else if (up == 'C')
+                {
+                    float x1 = ReadNum(d, ref i), y1 = ReadNum(d, ref i);
+                    float x2 = ReadNum(d, ref i), y2 = ReadNum(d, ref i);
+                    float x = ReadNum(d, ref i), y = ReadNum(d, ref i);
+                    if (rel) { x1 += curX; y1 += curY; x2 += curX; y2 += curY; x += curX; y += curY; }
+                    path.AddBezier(pt(curX, curY), pt(x1, y1), pt(x2, y2), pt(x, y));
+                    prevCx = x2; prevCy = y2; hasPrevCubic = true;
+                    curX = x; curY = y;
+                }
+                else if (up == 'S')
+                {
+                    float x2 = ReadNum(d, ref i), y2 = ReadNum(d, ref i);
+                    float x = ReadNum(d, ref i), y = ReadNum(d, ref i);
+                    if (rel) { x2 += curX; y2 += curY; x += curX; y += curY; }
+                    float x1 = hasPrevCubic ? 2 * curX - prevCx : curX;
+                    float y1 = hasPrevCubic ? 2 * curY - prevCy : curY;
+                    path.AddBezier(pt(curX, curY), pt(x1, y1), pt(x2, y2), pt(x, y));
+                    prevCx = x2; prevCy = y2; hasPrevCubic = true;
+                    curX = x; curY = y;
+                }
+                else break;
             }
+            return path;
+        }
+
+        private static float ReadNum(string d, ref int i)
+        {
+            while (i < d.Length && (char.IsWhiteSpace(d[i]) || d[i] == ',')) i++;
+            int start = i;
+            if (i < d.Length && (d[i] == '-' || d[i] == '+')) i++;
+            bool dot = false;
+            while (i < d.Length && (char.IsDigit(d[i]) || d[i] == '.'))
+            {
+                if (d[i] == '.') { if (dot) break; dot = true; }
+                i++;
+            }
+            float v;
+            return float.TryParse(d.Substring(start, i - start),
+                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v) ? v : 0f;
         }
     }
 
