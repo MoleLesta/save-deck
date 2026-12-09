@@ -70,8 +70,23 @@ namespace SaveDeck
         private static readonly object tokenLock = new object();
         private static string accessToken = "";
         private static DateTime accessExpiry = DateTime.MinValue;
-        private static int uploadQueued = 0;
+        // Serialized upload queue: every enqueued snapshot eventually uploads, one
+        // at a time. (The previous single-flight flag silently DROPPED any enqueue
+        // that arrived while another upload was running — and because auto-backup
+        // skips unchanged stamps, that snapshot then stayed local-only forever:
+        // this is exactly how a duplicate's first backup reached local storage
+        // but never the cloud.)
+        private static readonly object uploadQueueLock = new object();
+        private static readonly Queue<UploadJob> uploadQueue = new Queue<UploadJob>();
+        private static bool uploadWorkerActive;
         private static int externalSyncQueued = 0;
+
+        private sealed class UploadJob
+        {
+            public AppConfig Cfg;
+            public BackupInfo Info;
+            public bool LocalMirror;
+        }
 
         public static bool IsSignedIn(AppConfig cfg)
         {
@@ -1950,22 +1965,7 @@ namespace SaveDeck
         public static void EnqueueLocalMirror(AppConfig cfg, BackupInfo info)
         {
             if (cfg == null || !cfg.CloudEnabled || string.IsNullOrEmpty(cfg.CloudDrivePath) || info == null) return;
-            AppConfig snapshotCfg = cfg;
-            BackupInfo snapshotInfo = info;
-            if (Interlocked.Exchange(ref uploadQueued, 1) == 1) return;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                // The backup may have been deleted while this job waited in the queue:
-                // never upload a snapshot that no longer exists locally.
-                try
-                {
-                    if (snapshotInfo != null && !string.IsNullOrEmpty(snapshotInfo.Dir) &&
-                        Directory.Exists(snapshotInfo.Dir))
-                        UploadSnapshotLocal(snapshotCfg, snapshotInfo, null);
-                }
-                catch (Exception ex) { LogCloud(ex); }
-                finally { Interlocked.Exchange(ref uploadQueued, 0); }
-            });
+            QueueUploadJob(cfg, info, true);
         }
 
         /// <summary>Uploads each profile's rolling snapshot(s) to Drive (skips ones already identical there).</summary>
@@ -1990,26 +1990,97 @@ namespace SaveDeck
             return total;
         }
 
-        /// <summary>Fire-and-forget upload after a new local snapshot; failures go to cloud.log.</summary>
+        /// <summary>Fire-and-forget upload after a new local snapshot; failures go to cloud.log.
+        /// Jobs are queued (never dropped) and processed one at a time.</summary>
         public static void EnqueueUpload(AppConfig cfg, BackupInfo info)
         {
             if (cfg == null || !cfg.CloudEnabled || !IsSignedIn(cfg) || info == null) return;
-            AppConfig snapshotCfg = cfg;
-            BackupInfo snapshotInfo = info;
-            if (Interlocked.Exchange(ref uploadQueued, 1) == 1) return;
-            ThreadPool.QueueUserWorkItem(delegate
+            QueueUploadJob(cfg, info, false);
+        }
+
+        /// <summary>
+        /// Queues an upload of every profile's rolling snapshot(s) — the automatic
+        /// replacement for the old manual "Upload all" button. Used whenever a cloud
+        /// connection is (re)established and as a startup self-heal for snapshots
+        /// whose upload was ever lost. Deliberately deleted (tombstoned) content is
+        /// never queued, and each upload stamp-checks Drive before copying.
+        /// </summary>
+        public static void EnqueueAllUploads(AppConfig cfg, string backupRoot)
+        {
+            if (cfg == null || !cfg.CloudEnabled || string.IsNullOrEmpty(backupRoot)) return;
+            bool signed = IsSignedIn(cfg);
+            bool folder = !string.IsNullOrEmpty(cfg.CloudDrivePath);
+            if (!signed && !folder) return;
+            foreach (string profile in SaveBackups.Profiles(backupRoot))
             {
-                // The backup may have been deleted while this job waited in the queue:
-                // never upload a snapshot that no longer exists locally.
+                foreach (BackupInfo info in SelectSyncSnapshots(SaveBackups.List(backupRoot, profile)))
+                {
+                    if (info.IsLatest && SaveBackups.IsDeletedSuppressed(backupRoot, profile, info.Stamp))
+                        continue;
+                    QueueUploadJob(cfg, info, !signed);
+                }
+            }
+        }
+
+        private static void QueueUploadJob(AppConfig cfg, BackupInfo info, bool localMirror)
+        {
+            if (cfg == null || info == null || string.IsNullOrEmpty(info.Dir)) return;
+            bool start = false;
+            lock (uploadQueueLock)
+            {
+                // Coalesce: the same snapshot already waiting needs no second job.
+                foreach (UploadJob queued in uploadQueue)
+                {
+                    if (queued.LocalMirror == localMirror &&
+                        string.Equals(queued.Info.Dir, info.Dir, StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+                uploadQueue.Enqueue(new UploadJob { Cfg = cfg, Info = info, LocalMirror = localMirror });
+                if (!uploadWorkerActive) { uploadWorkerActive = true; start = true; }
+            }
+            if (start) ThreadPool.QueueUserWorkItem(UploadWorkerLoop);
+        }
+
+        private static void UploadWorkerLoop(object state)
+        {
+            while (true)
+            {
+                UploadJob job;
+                lock (uploadQueueLock)
+                {
+                    if (uploadQueue.Count == 0)
+                    {
+                        uploadWorkerActive = false;
+                        return;
+                    }
+                    job = uploadQueue.Dequeue();
+                }
                 try
                 {
-                    if (snapshotInfo != null && !string.IsNullOrEmpty(snapshotInfo.Dir) &&
-                        Directory.Exists(snapshotInfo.Dir))
-                        UploadSnapshot(snapshotCfg, snapshotInfo, null);
+                    BackupInfo info = job.Info;
+                    // The snapshot may have been deleted while waiting in the queue,
+                    // and deliberately deleted content is never uploaded.
+                    if (info != null && !string.IsNullOrEmpty(info.Dir) && Directory.Exists(info.Dir) &&
+                        !UploadTombstoned(job.Cfg, info))
+                    {
+                        if (job.LocalMirror) UploadSnapshotLocal(job.Cfg, info, null);
+                        else UploadSnapshot(job.Cfg, info, null);
+                    }
                 }
                 catch (Exception ex) { LogCloud(ex); }
-                finally { Interlocked.Exchange(ref uploadQueued, 0); }
-            });
+            }
+        }
+
+        private static bool UploadTombstoned(AppConfig cfg, BackupInfo info)
+        {
+            try
+            {
+                if (cfg == null || info == null || !info.IsLatest) return false;
+                if (string.IsNullOrEmpty(info.Stamp)) return false;
+                string root = SaveBackups.ResolveRoot(cfg.BackupDir, cfg.RunnerDir);
+                return SaveBackups.IsDeletedSuppressed(root, info.Profile, info.Stamp);
+            }
+            catch { return false; }
         }
 
         private static void LogCloud(Exception ex)

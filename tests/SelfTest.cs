@@ -730,10 +730,19 @@ namespace SaveDeck
                 "an unmanaged folder is not treated as a snapshot");
 
             BackupInfo betaBackup = m.BackupProfile("Beta", "manual", null);
+            string betaTitleKeep = Path.Combine(root, "beta-title-keep");
+            FileUtil.CopyTree(Path.Combine(profiles, "Beta", id), betaTitleKeep, null, "keep");
+            // Beta is active here (junction); a permanent delete of its last backup
+            // is refused while active, so switch away first (Alpha was recreated above).
+            m.SetActive("Alpha");
             m.DeleteBackup(betaBackup);
             Check(m.ListBackups("Beta").Count == 0 &&
-                  !Directory.Exists(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta")),
-                "deleting the last backup removes the profile entry folder");
+                  !Directory.Exists(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta")) &&
+                  m.GetProfile("Beta") == null && !Directory.Exists(Path.Combine(profiles, "Beta")),
+                "deleting the last backup removes the backup entry and the profile itself");
+            // Recreate the identical title folder so the tombstone checks below
+            // exercise exactly the same save content that was deleted.
+            FileUtil.CopyTree(betaTitleKeep, Path.Combine(profiles, "Beta", id), null, "restore");
 
             // Deleted-backup tombstone: automatic paths must not resurrect the exact
             // content the user just deleted (startup/idle/after-game sync), while a
@@ -922,6 +931,9 @@ namespace SaveDeck
 
             // Deleted profile recreated from the cloud copy alone.
             FileUtil.DeleteTreeSafe(importedDir);
+            // Alpha is the active profile here; DeleteProfile refuses the active
+            // profile, so switch to Beta first (Beta is also needed inactive below).
+            m.SetActive("Beta");
             m.DeleteProfile("Alpha");
             Check(!Directory.Exists(Path.Combine(profiles, "Alpha")), "profile deleted before cloud recreate");
             RestoreResult cloudRecreated = m.RestoreFromCloud("Alpha", cloudInfo, null);
@@ -939,9 +951,14 @@ namespace SaveDeck
                 "setup: recreated snapshot exists locally and in the cloud mirror");
             string localAgainDir = localAgain.Dir;
             string mirrorAgainDir = cloudInfo.CloudDir;
+            // This is Alpha's last backup and Alpha is active: switch away first,
+            // because the permanent delete also removes the profile itself.
+            m.SetActive("Beta");
             m.DeleteBackup(localAgain);
             Check(!Directory.Exists(localAgainDir) && !Directory.Exists(mirrorAgainDir),
                 "deleting a backup removes its local and cloud copies");
+            // Recreate Alpha's saves for the cloud-only fixture below.
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "alpha-after-cloud-delete");
             Check(CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
                 { return !(b.Profile == "Alpha" && b.CloudName == cloudSnapName); }),
                 "deleted snapshot no longer listed from the cloud");
@@ -961,6 +978,8 @@ namespace SaveDeck
             m.DeleteBackup(cloudOnlyInfo);
             Check(!Directory.Exists(snapOnlyMirror),
                 "deleting a cloud-only backup removes the cloud copy");
+            // Recreate Alpha so it can be made active again for the Beta fixture below.
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "alpha-recreated-2");
 
             // Permanent delete even when the cloud copy is stale: "latest" was updated
             // after the mirror copy was made (stamps differ) — deleting must still remove
@@ -972,11 +991,15 @@ namespace SaveDeck
             BackupInfo betaUpdated = m.BackupProfile("Beta", "manual", null);
             Check(betaUpdated.Stamp != betaCloud.Stamp && Directory.Exists(betaMirrorDir),
                 "setup: cloud copy holds the older rolling content");
+            // Beta is active; its last-backup delete would also remove Beta, so switch to Alpha first.
+            m.SetActive("Alpha");
             m.DeleteBackup(betaUpdated);
             Check(!Directory.Exists(betaMirrorDir) &&
                   CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
-                      { return b.Profile != "Beta"; }),
-                "deleting an updated backup permanently removes its stale cloud copy too");
+                      { return b.Profile != "Beta"; }) &&
+                  m.GetProfile("Beta") == null,
+                "deleting an updated backup permanently removes its stale cloud copy too (and the profile, it was the last backup)");
+            Write(Path.Combine(profiles, "Beta", id, "saves", "slot1", "save.dat"), "beta-recreated");
 
             // Deleting the rolling "latest" also purges same-profile legacy timestamped
             // folders in the cloud mirror, so no incarnation of the deleted backup can
@@ -992,8 +1015,9 @@ namespace SaveDeck
             m.DeleteBackup(gammaSnap);
             Check(!Directory.Exists(gammaMirrorProfile) &&
                   CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
-                      { return b.Profile != "Beta"; }),
-                "deleting latest also purges legacy cloud folders of the same profile");
+                      { return b.Profile != "Beta"; }) &&
+                  m.GetProfile("Beta") == null,
+                "deleting latest also purges legacy cloud folders of the same profile (and the profile)");
 
             // Cloud-only profile with no rolling copy anywhere: mirror prune keeps only
             // its newest legacy snapshot (a lone cloud backup is never auto-deleted).
@@ -1019,22 +1043,31 @@ namespace SaveDeck
             Check(!Directory.Exists(ghostMirror),
                 "listing removes an empty cloud profile folder left by a deleted profile");
 
-            // Delete-all for a profile: every local + cloud copy goes, profile untouched.
+            // Delete-all for a profile: every local + cloud copy goes, and the
+            // profile itself with them (permanent delete from Backups is final).
+            if (!Directory.Exists(Path.Combine(profiles, "Alpha", id, "saves")))
+                Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "alpha-recreated");
             BackupInfo keep1 = m.BackupProfile("Alpha", "manual", null);
             CloudSync.UploadSnapshotLocal(cfg, keep1, null);
             BackupInfo keep2 = m.BackupProfile("Alpha", "manual", null);
             CloudSync.UploadSnapshotLocal(cfg, keep2, null);
             cfg.CloudEnabled = true;
             string alphaSaveBefore = File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"));
+            // Delete-all also removes the profile, and Alpha is active: recreate
+            // Beta and switch to it first (also the active profile for what follows).
+            Write(Path.Combine(profiles, "Beta", id, "saves", "slot1", "save.dat"), "beta-for-deleteall");
+            m.SetActive("Beta");
             int removedAll = m.DeleteAllBackups("Alpha");
             Check(removedAll >= 2 && m.ListBackups("Alpha").Count == 0 &&
                   CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
                       { return b.Profile != "Alpha"; }) &&
-                  !Directory.Exists(Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "Alpha")),
-                "delete-all removes every local and cloud backup of the profile");
-            Check(Directory.Exists(Path.Combine(profiles, "Alpha")) &&
-                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == alphaSaveBefore,
-                "delete-all backups leaves the profile and its saves untouched");
+                  !Directory.Exists(Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "Alpha")) &&
+                  m.GetProfile("Alpha") == null &&
+                  !Directory.Exists(Path.Combine(profiles, "Alpha")),
+                "delete-all removes every local and cloud backup and the profile itself");
+            // Recreate Alpha's saves folder (identical content) for the
+            // external-mirror tests that follow.
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), alphaSaveBefore);
 
             // External-drive mirror: a second folder copy of the local backups.
             cfg.CloudEnabled = false; // no async Drive-folder mirror while creating fixtures
@@ -1086,8 +1119,11 @@ namespace SaveDeck
             Check(extLocal != null && Directory.Exists(extLocalMirrorDir),
                 "setup: snapshot exists locally and on the external mirror");
             m.DeleteBackup(extLocal);
-            Check(!Directory.Exists(extLocalMirrorDir),
-                "deleting a backup also removes its external copy");
+            Check(!Directory.Exists(extLocalMirrorDir) && m.GetProfile("Alpha") == null,
+                "deleting a backup also removes its external copy (and the profile: it was the last backup)");
+            // Recreate Alpha's saves for the integrity / duplicate fixtures that follow.
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "ext-v3");
+            Write(Path.Combine(profiles, "Alpha", id, "settings.ini"), "alpha-settings");
             List<ExternalDriveInfo> extDrives = CloudSync.DetectExternalDrives(cfg.BackupDir);
             string sysRoot = Path.GetPathRoot(Environment.SystemDirectory).TrimEnd('\\');
             Check(extDrives.TrueForAll(delegate(ExternalDriveInfo d)
@@ -1143,8 +1179,16 @@ namespace SaveDeck
             Check(copyOwn.Backup != null && m.ListBackups("AlphaCopy").Count == 1 &&
                   m.ListBackups("Alpha").Count == alphaBackupCount,
                 "duplicate backs up its own changed saves independently");
-            // Deleting the duplicate's backup tombstones it like any other profile.
+            // Deleting the duplicate's last backup tombstones it like any other
+            // profile — and removes the duplicate profile itself. Restore its
+            // identical title folder afterwards (external recreation) so the
+            // tombstone check below exercises exactly the deleted content.
+            string copyTitleKeep = Path.Combine(root, "alphacopy-title-keep");
+            FileUtil.CopyTree(Path.Combine(profiles, "AlphaCopy", id), copyTitleKeep, null, "keep");
             m.DeleteBackup(m.ListBackups("AlphaCopy")[0]);
+            Check(m.GetProfile("AlphaCopy") == null,
+                "deleting the duplicate's last backup removes the duplicate profile too");
+            FileUtil.CopyTree(copyTitleKeep, Path.Combine(profiles, "AlphaCopy", id), null, "restore");
             BackupAttempt copyDeleted = m.AutoBackup("AlphaCopy", "auto sync", null);
             Check(copyDeleted.Backup == null && copyDeleted.Skipped &&
                   m.ListBackups("AlphaCopy").Count == 0,
@@ -1277,6 +1321,91 @@ namespace SaveDeck
                   File.ReadAllText(Path.Combine(profiles, "Alpha", id, "temp", "telemetrycache.dat")) == "cache-changed" &&
                   completeRestored.Files >= 3,
                 "restore brings back every captured entry and leaves the volatile temp cache untouched");
+
+            // --- Permanent-delete finality (Backups tab) + duplicate cloud regression ---
+            Console.WriteLine("Permanent delete finality");
+            cfg.CloudEnabled = false; // fixtures only: no async mirror races
+            Write(Path.Combine(profiles, "SoloFinal", id, "saves", "slot1", "save.dat"), "solo-final-save");
+            Write(Path.Combine(profiles, "SoloFinal", id, "storage", "blob.dat"), "solo-final-storage");
+            m.SetActive("SoloFinal");
+            BackupInfo soloB = m.BackupProfile("SoloFinal", "manual", null);
+            bool soloRefused = false;
+            try { m.DeleteBackup(soloB); }
+            catch (InvalidOperationException) { soloRefused = true; }
+            Check(soloRefused && Directory.Exists(soloB.Dir) && m.GetProfile("SoloFinal") != null,
+                "permanent delete of the active profile's last backup is refused with the backup intact");
+            bool soloAllRefused = false;
+            try { m.DeleteAllBackups("SoloFinal"); }
+            catch (InvalidOperationException) { soloAllRefused = true; }
+            Check(soloAllRefused && m.ListBackups("SoloFinal").Count == 1 && m.GetProfile("SoloFinal") != null,
+                "delete-all of the active profile is refused with its backups intact");
+            m.SetActive("Alpha");
+            m.DeleteBackup(soloB);
+            Check(m.GetProfile("SoloFinal") == null &&
+                  !Directory.Exists(Path.Combine(profiles, "SoloFinal")) &&
+                  m.ListBackups("SoloFinal").Count == 0,
+                "deleting the last backup (once inactive) removes the profile itself");
+
+            Write(Path.Combine(profiles, "Keeper", id, "saves", "slot1", "save.dat"), "keeper-v1");
+            BackupInfo keeper1 = m.BackupProfile("Keeper", "manual", null);
+            Write(Path.Combine(profiles, "Keeper", id, "saves", "slot1", "save.dat"), "keeper-v2");
+            m.BackupProfile("Keeper", "manual", null);
+            m.RestoreBackup("Keeper", keeper1, null); // writes the before-restore safety copy
+            Check(m.ListBackups("Keeper").Exists(delegate(BackupInfo b) { return b.IsBeforeRestore; }) &&
+                  SaveBackups.Latest(cfg.BackupDir, "Keeper") != null,
+                "setup: Keeper holds both latest and a before-restore safety copy");
+            m.DeleteBackup(SaveBackups.Latest(cfg.BackupDir, "Keeper"));
+            Check(m.GetProfile("Keeper") != null &&
+                  m.ListBackups("Keeper").Exists(delegate(BackupInfo b) { return b.IsBeforeRestore; }) &&
+                  !m.ListBackups("Keeper").Exists(delegate(BackupInfo b) { return b.IsLatest; }),
+                "deleting latest keeps the profile while a before-restore safety copy remains");
+            m.DeleteBackup(m.ListBackups("Keeper").Find(delegate(BackupInfo b) { return b.IsBeforeRestore; }));
+            Check(m.GetProfile("Keeper") == null,
+                "deleting the safety copy too (the last backup) removes the profile");
+
+            Write(Path.Combine(profiles, "TempDel", id, "saves", "slot1", "save.dat"), "tempdel-save");
+            BackupInfo tempB = m.BackupProfile("TempDel", "manual", null);
+            m.DeleteProfile("TempDel");
+            Check(m.GetProfile("TempDel") == null && m.ListBackups("TempDel").Count > 0,
+                "deleting a profile from the Profiles tab keeps its backups (temporary, restorable)");
+            RestoreResult tempRecreated = m.RestoreBackup("TempDel", tempB, null);
+            Check(tempRecreated != null &&
+                  File.ReadAllText(Path.Combine(profiles, "TempDel", id, "saves", "slot1", "save.dat")) == "tempdel-save",
+                "profile deleted from the Profiles tab is restorable from its kept backup");
+            m.DeleteAllBackups("TempDel");
+
+            // Duplicate regression: a retained copy of a deleted original must keep
+            // reaching the cloud under its OWN name — the original's tombstone and
+            // cloud delete are keyed by profile, never shared with the copy.
+            Write(Path.Combine(profiles, "OrigDup", id, "saves", "slot1", "save.dat"), "dup-shared-content");
+            Write(Path.Combine(profiles, "OrigDup", id, "storage", "blob.dat"), "dup-storage");
+            Write(Path.Combine(profiles, "OrigDup", id, "settings.ini"), "dup-settings");
+            BackupInfo origB = m.BackupProfile("OrigDup", "manual", null);
+            CloudSync.UploadSnapshotLocal(cfg, origB, null);
+            m.DuplicateProfile("OrigDup", "DupCopy", null);
+            BackupInfo copyB = m.BackupProfile("DupCopy", "manual", null);
+            Check(copyB != null && copyB.Profile == "DupCopy" && copyB.Stamp == origB.Stamp,
+                "duplicate's first backup is under its own name with the same content stamp");
+            CloudSync.UploadSnapshotLocal(cfg, copyB, null);
+            string dupMirror = Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "DupCopy", "latest");
+            Check(File.ReadAllText(Path.Combine(dupMirror, "saves", "slot1", "save.dat")) == "dup-shared-content",
+                "duplicate's backup reaches the cloud mirror under its own name");
+            m.DeleteBackup(origB); // removes OrigDup's backups + profile, tombstones OrigDup only
+            Check(m.GetProfile("OrigDup") == null && m.GetProfile("DupCopy") != null &&
+                  Directory.Exists(dupMirror) &&
+                  !SaveBackups.IsDeletedSuppressed(cfg.BackupDir, "DupCopy", copyB.Stamp),
+                "deleting the original's backup does not touch the retained duplicate or its cloud copy");
+            Write(Path.Combine(profiles, "DupCopy", id, "saves", "slot1", "save.dat"), "dup-diverged");
+            BackupAttempt dupAuto = m.AutoBackup("DupCopy", "auto sync", null);
+            Check(dupAuto.Backup != null,
+                "retained duplicate backs up its own changed saves after the original was deleted");
+            CloudSync.UploadSnapshotLocal(cfg, dupAuto.Backup, null);
+            Check(File.ReadAllText(Path.Combine(dupMirror, "saves", "slot1", "save.dat")) == "dup-diverged",
+                "retained duplicate's new backup syncs to the cloud under its own name");
+            m.DeleteAllBackups("DupCopy");
+            Check(m.GetProfile("DupCopy") == null &&
+                  !Directory.Exists(Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "DupCopy")),
+                "delete-all removes the duplicate profile and its cloud folder");
 
             string sharedDir = Path.Combine(profiles, "SharedAlias", id);
             Directory.CreateDirectory(sharedDir);

@@ -85,7 +85,7 @@ namespace SaveDeck
         private bool cloudFetchBusy;
         private bool userDisconnected;
         private bool operationBusy;
-        private volatile bool uploadAllBusy;
+
         private bool lastLiveGameRunning;
         private ToggleSwitch autoToggle;
         private CardPanel listCardField;
@@ -96,7 +96,6 @@ namespace SaveDeck
         private ModernButton restoreButton;
         private ModernButton deleteButton;
         private ModernButton cloudSignButton;
-        private ModernButton cloudUploadButton;
         private Label detailTitle;
         private Label detailInfo;
         private ToolTip tips;
@@ -175,9 +174,7 @@ namespace SaveDeck
             cloudSignButton = MakeButton("", ButtonKind.Secondary, Theme.Cyan, 364, 124, 52);
             cloudSignButton.ShowGoogleIcon = true;
             cloudSignButton.AccessibleName = "Sign in to Google";
-            cloudUploadButton = MakeButton("Upload all to cloud", ButtonKind.Ghost, Theme.Muted, 424, 124, 196);
             cloudSignButton.Click += delegate { CloudSignInOut(); };
-            cloudUploadButton.Click += delegate { CloudUploadAll(); };
 
             cloudStatusPill = new Pill();
             cloudStatusPill.SetState("Google Drive: not connected", Theme.Amber,
@@ -271,7 +268,6 @@ namespace SaveDeck
             tips.AutomaticDelay = 1200;
             tips.ReshowDelay = 300;
             tips.SetToolTip(cloudSignButton, "Connect Google Drive (click again to disconnect)");
-            tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive in the background. Each profile keeps one rolling snapshot in Drive, updated in place.");
             tips.SetToolTip(backupButton, "Back up this profile now");
             tips.SetToolTip(restoreButton, "Restore the selected backup");
             tips.SetToolTip(deleteButton, "Permanently delete the selected backup (local + cloud) - a passcode is required. Select a profile to delete all of its backups.");
@@ -355,17 +351,13 @@ namespace SaveDeck
                 cloudSignButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
                 cloudSignButton.SetBounds(364, 124, 52, 40);
             }
-            if (cloudUploadButton != null)
-            {
-                cloudUploadButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-                cloudUploadButton.SetBounds(424, 124, 196, 40);
-            }
             if (cloudStatusPill != null) cloudStatusPill.SetBounds(24, 160, w - 48, 26);
 
             // Header items that hug the right edge or span the width follow the page.
             if (pathLabel != null) pathLabel.SetBounds(24, 100, w - 48, 18);
             if (countLabel != null) countLabel.SetBounds(w - 234, 132, 210, 20);
-            if (externalStatusPill != null) externalStatusPill.SetBounds(150, 194, Math.Max(160, w - 398), 26);
+            bool extOffer = externalButton != null && externalButton.Visible;
+            if (externalStatusPill != null) externalStatusPill.SetBounds(150, 194, Math.Max(160, w - (extOffer ? 398 : 174)), 26);
             if (externalButton != null) externalButton.SetBounds(w - 240, 186, 216, 40);
         }
 
@@ -745,7 +737,6 @@ namespace SaveDeck
                 }
                 cloudStatusPill.SetState(pillText, tone, Theme.Tint(tone, 22), tone);
             }
-            if (cloudUploadButton != null) cloudUploadButton.Enabled = connected;
             if (tips != null && cloudSignButton != null)
                 tips.SetToolTip(cloudSignButton, connected
                     ? "Google Drive connected ✓ — click to disconnect"
@@ -795,7 +786,7 @@ namespace SaveDeck
 
             string text;
             Color tone;
-            string buttonText;
+            string buttonText = "";
             string tip;
             bool wanted = false;
 
@@ -805,16 +796,13 @@ namespace SaveDeck
                 text = "✓ External copy on " + config.ExternalMirrorPath + " — " + n +
                        (n == 1 ? " snapshot" : " snapshots") + " mirrored.";
                 tone = Theme.Green;
-                buttonText = "Sync now";
-                wanted = true;
-                tip = "Copy any missing local backups to the external drive and remove ones deleted locally";
+                tip = "New backups copy to the external drive automatically";
             }
             else if (configured)
             {
                 text = "External drive not connected (" + config.ExternalMirrorPath +
                        ") — plug it in and new backups sync there automatically.";
                 tone = Theme.Amber;
-                buttonText = "Sync now";
                 tip = "Plug the external drive in — syncing resumes automatically";
             }
             else
@@ -867,7 +855,12 @@ namespace SaveDeck
             externalStatusPill.SetState(text, tone, Theme.Tint(tone, 22), tone);
             externalButton.Text = buttonText;
             externalWanted = wanted;
+            // The button exists only as the one-time setup offer. Once a mirror is
+            // configured the sync is fully automatic — no manual sync button.
+            externalButton.Visible = wanted;
             externalButton.Enabled = wanted && !operationBusy && !PolledGameRunning();
+            // The status pill stretches across the row while the offer is hidden.
+            externalStatusPill.SetBounds(150, 194, Math.Max(160, ClientSize.Width - (wanted ? 398 : 174)), 26);
             if (tips != null) tips.SetToolTip(externalButton, tip);
         }
 
@@ -929,38 +922,12 @@ namespace SaveDeck
                 config.Save(AppPaths.ConfigFile);
                 externalWasConnected = false;
             }
-            else if (!CloudSync.ExternalMirrorConnected(config, manager.BackupRoot))
-            {
-                MessageBox.Show(UiOwner,
-                    "The external drive is not connected.\n\nPlug it in (" + config.ExternalMirrorPath +
-                    ") and press Sync now again. New backups sync automatically once it appears.",
-                    "Save backups", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            SetStatus("Syncing backups to the external drive...", Theme.Cyan);
-            Exception error;
-            operationBusy = true;
-            ExternalSyncResult result = ProgressDialog.Run<ExternalSyncResult>(UiOwner, "Syncing external drive",
-                delegate(Action<string> report)
-                {
-                    return CloudSync.SyncExternalMirror(config, manager.BackupRoot, report);
-                }, out error);
-            operationBusy = false;
-            if (error != null)
-            {
-                SetStatus("External sync failed: " + error.Message, Theme.Red);
-                ShowError("External sync failed", error);
-                RefreshExternalUi();
-                return;
-            }
+            // Folder created above (or already configured): existing backups copy
+            // over in the background; from now on every new backup syncs to the
+            // external drive automatically whenever it is plugged in.
+            CloudSync.EnqueueExternalSync(config, manager.BackupRoot);
+            SetStatus("✓ External backup folder ready — your backups are copying there in the background.", Theme.Green);
             RefreshExternalUi();
-            int total = result == null ? 0 : result.Total;
-            SetStatus(result != null && result.Copied == 0 && result.Removed == 0
-                ? "✓ External copy is already up to date (" + total + (total == 1 ? " snapshot" : " snapshots") + ")."
-                : "✓ External copy updated: " + (result == null ? 0 : result.Copied) + " copied, " +
-                  (result == null ? 0 : result.Removed) + " removed (" + total +
-                  (total == 1 ? " snapshot" : " snapshots") + " on the drive).", Theme.Green);
         }
 
         private void CloudSignInOut()
@@ -996,8 +963,8 @@ namespace SaveDeck
                 config.Save(AppPaths.ConfigFile);
                 RefreshCloudUi();
                 RefreshButtons();
-                SetStatus("Connected to your Google Drive folder. Uploading existing backups...", Theme.Green);
-                CloudUploadAll();
+                SetStatus("Connected to your Google Drive folder. Existing backups sync automatically in the background.", Theme.Green);
+                CloudSync.EnqueueAllUploads(config, manager.BackupRoot);
                 return;
             }
 
@@ -1020,8 +987,8 @@ namespace SaveDeck
                 RefreshCloudUi();
                 RefreshButtons();
                 SetStatus("Signed in to Google Drive" + (string.IsNullOrEmpty(email) ? "" : " as " + email) +
-                          ". Uploading existing backups...", Theme.Green);
-                CloudUploadAll();
+                          ". Existing backups sync automatically in the background.", Theme.Green);
+                CloudSync.EnqueueAllUploads(config, manager.BackupRoot);
                 return;
             }
 
@@ -1056,8 +1023,8 @@ namespace SaveDeck
                                     config.Save(AppPaths.ConfigFile);
                                     RefreshCloudUi();
                                     RefreshButtons();
-                                    SetStatus("Connected to your Google Drive folder. Uploading existing backups...", Theme.Green);
-                                    CloudUploadAll();
+                                    SetStatus("Connected to your Google Drive folder. Existing backups sync automatically in the background.", Theme.Green);
+                                    CloudSync.EnqueueAllUploads(config, manager.BackupRoot);
                                 }
                                 catch { }
                             }));
@@ -1069,105 +1036,6 @@ namespace SaveDeck
                 catch { }
                 finally { cloudWatching = false; }
             });
-        }
-
-        /// <summary>
-        /// Uploads every profile's rolling snapshot to Google Drive on a background thread.
-        /// No modal progress dialog: the status line reports progress and the app stays fully
-        /// usable while the upload runs; the button is disabled until it finishes.
-        /// </summary>
-        private void CloudUploadAll()
-        {
-            bool folderMode = !string.IsNullOrEmpty(config.CloudDrivePath) && !CloudSync.IsSignedIn(config);
-            if (!folderMode && !CloudSync.IsSignedIn(config)) return;
-            if (uploadAllBusy || operationBusy) return;
-            uploadAllBusy = true;
-            operationBusy = true; // pauses live rebuilds (and destructive actions) without blocking the UI
-            if (cloudUploadButton != null) cloudUploadButton.Enabled = false;
-            SetStatus("Uploading all backups to Google Drive in the background - you can keep using the app...", Theme.Cyan);
-            string root = manager.BackupRoot;
-            // Uploading only pushes snapshots that exist locally. Say so plainly when
-            // a live profile has saves but no local backup yet, instead of reporting
-            // a misleading "all backed up".
-            string noLocalNote = "";
-            try
-            {
-                string missing = "";
-                int missingCount = 0;
-                foreach (ProfileInfo pi in manager.ListProfiles())
-                {
-                    if (pi == null || !pi.SavesHaveFiles) continue;
-                    if (manager.ListBackups(pi.Name).Count == 0)
-                    {
-                        missingCount++;
-                        if (missing.Length > 0) missing += ", ";
-                        missing += "\"" + pi.Name + "\"";
-                    }
-                }
-                if (missingCount > 0)
-                    noLocalNote = " " + missingCount + (missingCount == 1 ? " profile has" : " profiles have") +
-                        " no local backup yet (" + missing + ") - select it and press Back up now to create one.";
-            }
-            catch { }
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                int uploaded = 0;
-                Exception error = null;
-                try
-                {
-                    uploaded = folderMode
-                        ? CloudSync.UploadAllLocal(config, root, ReportUploadProgress)
-                        : CloudSync.UploadAll(config, root, ReportUploadProgress);
-                }
-                catch (Exception ex) { error = ex; }
-
-                uploadAllBusy = false;
-                if (IsDisposed) return;
-                try
-                {
-                    BeginInvoke(new MethodInvoker(delegate
-                    {
-                        if (IsDisposed) return;
-                        operationBusy = false;
-                        try { config.Save(AppPaths.ConfigFile); } catch { }
-                        cloudBackupsCache = null; // uploads changed the cloud; refetch its listing
-                        RefreshCloudUi();
-                        RefreshButtons();
-                        EnsureOAuthCloudList();
-                        RefreshTree();
-                        if (error != null)
-                        {
-                            SetStatus("Upload failed: " + error.Message, Theme.Red);
-                            ShowError("Upload failed", error);
-                        }
-                        else if (uploaded == 0 && noLocalNote.Length > 0)
-                        {
-                            SetStatus("✓ Existing backups are already in Google Drive." + noLocalNote, Theme.Amber);
-                        }
-                        else
-                        {
-                            SetStatus((uploaded == 0
-                                ? "✓ All backups are already in Google Drive."
-                                : "✓ Uploaded " + uploaded + " file(s) to Google Drive. Your backups are now in the cloud too.") +
-                                noLocalNote, Theme.Green);
-                        }
-                    }));
-                }
-                catch { }
-            });
-        }
-
-        private void ReportUploadProgress(string message)
-        {
-            if (IsDisposed || string.IsNullOrEmpty(message)) return;
-            try
-            {
-                BeginInvoke(new MethodInvoker(delegate
-                {
-                    if (!IsDisposed) SetStatus(message, Theme.Cyan);
-                }));
-            }
-            catch { }
         }
 
         /// <summary>
@@ -1592,8 +1460,8 @@ namespace SaveDeck
                     config.CloudEnabled = true;
                     config.Save(AppPaths.ConfigFile);
                     RefreshCloudUi();
-                    SetStatus("✓ Connected to your Google Drive folder. Uploading existing backups...", Theme.Green);
-                    CloudUploadAll();
+                    SetStatus("✓ Connected to your Google Drive folder. Existing backups sync automatically in the background.", Theme.Green);
+                    CloudSync.EnqueueAllUploads(config, manager.BackupRoot);
                     return;
                 }
             }
@@ -1767,8 +1635,6 @@ namespace SaveDeck
                     ? "Back up \"" + profileName + "\" now"
                     : "Select a profile that still exists to back it up");
             if (cloudSignButton != null) cloudSignButton.Enabled = !running;
-            if (cloudUploadButton != null)
-                cloudUploadButton.Enabled = (CloudSync.IsSignedIn(config) || !string.IsNullOrEmpty(config.CloudDrivePath)) && !running && !uploadAllBusy;
             if (externalButton != null)
                 externalButton.Enabled = externalWanted && !running && !operationBusy;
             if (running && statusLabel != null)
@@ -2056,7 +1922,7 @@ namespace SaveDeck
                            : "") +
                        "\r\n\r\n" +
                        (st.Exists
-                           ? "The profile itself is NOT deleted - only its backups."
+                           ? "The profile itself will also be removed from the Profiles tab."
                            : "This deleted profile will disappear from this list.") +
                        "\r\n\r\nThis cannot be undone.";
             }
@@ -2073,10 +1939,17 @@ namespace SaveDeck
                        (hasCloud && !backup.CloudOnly ? "\r\nCloud copy in Google Drive: will be deleted too." : "") +
                        (CloudConnected() && !hasCloud ? "\r\nIts Google Drive copy (if one exists) will also be deleted." : "") +
                        (!CloudConnected() && !backup.CloudOnly ? "\r\nGoogle Drive is not connected, so a cloud copy (if one exists) cannot be deleted now - sign in first if you want it gone from Drive too." : "") +
+                       ((st != null && st.Backups.Count + st.CloudOnlyBackups.Count <= 1)
+                           ? "\r\nThis is the profile's last backup, so the profile itself will also be removed from the Profiles tab."
+                           : "") +
                        "\r\n\r\nThis cannot be undone.";
             }
 
             if (!DeleteConfirmDialog.Show(UiOwner, body)) return;
+
+            string victim = profileScope ? st.Name
+                : (!string.IsNullOrEmpty(backup.Profile) ? backup.Profile : profileName);
+            bool victimExisted = !string.IsNullOrEmpty(victim) && manager.GetProfile(victim) != null;
 
             SetStatus(profileScope
                 ? "Deleting all backups of \"" + st.Name + "\"..."
@@ -2105,9 +1978,12 @@ namespace SaveDeck
                 ShowError("Delete backup failed", error);
                 return;
             }
-            SetStatus(profileScope
+            string goneNote = victimExisted && manager.GetProfile(victim) == null
+                ? " The profile \"" + victim + "\" was also removed from the Profiles tab."
+                : "";
+            SetStatus((profileScope
                 ? "Deleted " + removed + (removed == 1 ? " backup" : " backups") + " of \"" + st.Name + "\" everywhere (local + cloud)."
-                : "Deleted the backup from " + backup.CreatedText + " (local + cloud).", Theme.Cyan);
+                : "Deleted the backup from " + backup.CreatedText + " (local + cloud).") + goneNote, Theme.Cyan);
         }
 
         /// <summary>

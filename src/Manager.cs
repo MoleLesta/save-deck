@@ -785,6 +785,13 @@ namespace SaveDeck
             if (latest != null && latest.Complete && latest.Stamp.Length > 0 && latest.Stamp == stamp &&
                 latest.FormatVersion >= SaveBackups.CurrentFormat)
             {
+                // Startup self-heal: re-queue the cloud/external sync once per launch
+                // so a snapshot whose upload was ever lost (an older build silently
+                // dropped queued uploads; app closed mid-upload) still reaches every
+                // store with no manual buttons. The upload stamp-checks first, so an
+                // already-synced snapshot costs one metadata read.
+                if (string.Equals(kind, "startup", StringComparison.OrdinalIgnoreCase))
+                    EnqueueBackupSyncs(latest);
                 attempt.Skipped = true;
                 return attempt;
             }
@@ -1066,6 +1073,92 @@ namespace SaveDeck
             SaveBackups.RecordDeleted(BackupRoot, owner, DeletionSuppressStamp(backup, owner));
         }
 
+        /// <summary>Owner profile name for a backup row (metadata name, else folder).</summary>
+        private static string BackupOwner(BackupInfo backup)
+        {
+            if (backup == null) return null;
+            if (!string.IsNullOrEmpty(backup.Profile)) return backup.Profile;
+            string parent = Path.GetDirectoryName((backup.Dir ?? "").TrimEnd('\\'));
+            return parent == null ? null : Path.GetFileName(parent);
+        }
+
+        /// <summary>True when a cloud listing entry is the same snapshot as the given
+        /// local/cloud backup (same rolling slot: fingerprint, else folder name).</summary>
+        private static bool CloudSnapshotMatches(BackupInfo cloud, BackupInfo other)
+        {
+            if (cloud == null || other == null) return false;
+            if (!string.IsNullOrEmpty(other.Stamp) && !string.IsNullOrEmpty(cloud.Stamp) &&
+                string.Equals(cloud.Stamp, other.Stamp, StringComparison.Ordinal)) return true;
+            string fc = Path.GetFileName((cloud.Dir ?? "").TrimEnd('\\'));
+            string fo = Path.GetFileName((other.Dir ?? "").TrimEnd('\\'));
+            return fo.Length > 0 && string.Equals(fc, fo, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// True when the profile still has any backup copy anywhere (local store or
+        /// cloud listing, best effort). The given local folder / cloud snapshot are
+        /// treated as already gone — used both for the active-profile refusal before
+        /// a permanent delete and for the profile removal after it.
+        /// </summary>
+        private bool HasRemainingBackups(string owner, string excludeLocalDir, BackupInfo excludeCloud)
+        {
+            try
+            {
+                foreach (BackupInfo b in ListBackups(owner))
+                {
+                    if (excludeLocalDir != null &&
+                        string.Equals(b.Dir, excludeLocalDir, StringComparison.OrdinalIgnoreCase)) continue;
+                    return true;
+                }
+            }
+            catch { return true; } // unknown state: keep the profile
+            try
+            {
+                foreach (BackupInfo c in CloudSync.ListCloudBackups(Config, BackupRoot))
+                {
+                    if (!string.Equals(c.Profile, owner, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (excludeCloud != null && CloudSnapshotMatches(c, excludeCloud)) continue;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>Refuses a permanent delete that would remove the ACTIVE profile
+        /// (its last backup is going away): switch profiles first, like DeleteProfile.</summary>
+        private void RefuseIfPermanentDeleteRemovesActive(string owner, string excludeLocalDir, BackupInfo excludeCloud)
+        {
+            if (string.IsNullOrEmpty(owner)) return;
+            if (!Directory.Exists(Path.Combine(ProfilesDir, owner))) return;
+            if (!string.Equals(ActiveProfile(), owner, StringComparison.OrdinalIgnoreCase)) return;
+            if (HasRemainingBackups(owner, excludeLocalDir, excludeCloud)) return;
+            throw new InvalidOperationException(
+                "Switch to another profile before permanently deleting this backup. " +
+                "It is \"" + owner + "\"'s last backup, so deleting it would also remove the profile itself.");
+        }
+
+        /// <summary>
+        /// Permanent (passcode) backup deletion is final for the profile too: once
+        /// its last backup copy anywhere is gone, the profile folder is removed as
+        /// well, so it leaves both the Backups list and the Profiles tab — there is
+        /// no way back. (Deleting a profile from the Profiles tab stays temporary:
+        /// its backups survive and it can be restored.) Best effort: an active
+        /// profile is refused up front by RefuseIfPermanentDeleteRemovesActive.
+        /// </summary>
+        private void RemoveProfileIfNoBackupsLeft(string owner, string excludeLocalDir, BackupInfo excludeCloud)
+        {
+            if (string.IsNullOrEmpty(owner)) return;
+            try
+            {
+                if (!Directory.Exists(Path.Combine(ProfilesDir, owner))) return;
+                if (string.Equals(ActiveProfile(), owner, StringComparison.OrdinalIgnoreCase)) return;
+                if (HasRemainingBackups(owner, excludeLocalDir, excludeCloud)) return;
+                DeleteProfile(owner);
+            }
+            catch { }
+        }
+
         /// <summary>
         /// Permanently removes one snapshot everywhere it exists: its Google Drive copy
         /// (when there is one) and its local managed copy. The cloud copy goes first, so
@@ -1078,6 +1171,11 @@ namespace SaveDeck
             if (ProcessUtil.GameIsRunning())
                 throw new InvalidOperationException("Close the game before deleting a backup.");
 
+            // Permanent delete is final for the profile too when this is its last
+            // backup — refuse up front (nothing deleted yet) if it is active.
+            RefuseIfPermanentDeleteRemovesActive(BackupOwner(backup),
+                backup.CloudOnly ? null : backup.Dir, backup);
+
             if (backup.CloudOnly)
             {
                 if (CloudSync.DeleteCloudSnapshot(Config, backup) == 0 &&
@@ -1085,7 +1183,8 @@ namespace SaveDeck
                     throw new InvalidOperationException(
                         "That cloud backup could not be found in Google Drive. Nothing was deleted.");
                 CloudSync.DeleteExternalSnapshot(Config, backup);
-                RecordDeletedBackup(backup, backup.Profile);
+                RecordDeletedBackup(backup, BackupOwner(backup));
+                RemoveProfileIfNoBackupsLeft(BackupOwner(backup), null, backup);
                 return;
             }
 
@@ -1106,17 +1205,19 @@ namespace SaveDeck
             // read-only, the next mirror sync reconciles it away by name).
             CloudSync.DeleteExternalSnapshot(Config, backup);
             FileUtil.DeleteTreeSafe(backup.Dir);
-            string owner = !string.IsNullOrEmpty(backup.Profile)
-                ? backup.Profile
-                : Path.GetFileName(Path.GetDirectoryName(backup.Dir.TrimEnd('\\')));
+            string owner = BackupOwner(backup);
             if (!string.IsNullOrEmpty(owner)) SaveBackups.PruneEmptyProfileFolder(BackupRoot, owner);
             RecordDeletedBackup(backup, owner);
+            // Last backup gone for good: the profile itself goes too.
+            RemoveProfileIfNoBackupsLeft(owner, backup.Dir, backup);
         }
 
         /// <summary>
         /// Permanently removes every backup of one profile — all local snapshots and all
         /// cloud copies — so the profile leaves no entry in the backup browser. Returns
-        /// how many snapshot copies were removed. The profile itself is not touched.
+        /// how many snapshot copies were removed. The profile itself is removed too:
+        /// permanent means final, with no way back from either tab. (Deleting a profile
+        /// from the Profiles tab is the temporary version and keeps its backups.)
         /// </summary>
         public int DeleteAllBackups(string name)
         {
@@ -1124,6 +1225,14 @@ namespace SaveDeck
                 throw new InvalidOperationException("Choose a profile whose backups to delete.");
             if (ProcessUtil.GameIsRunning())
                 throw new InvalidOperationException("Close the game before deleting backups.");
+
+            // Deleting every backup also removes the profile itself: refuse up
+            // front (nothing deleted yet) while it is the active profile.
+            if (Directory.Exists(Path.Combine(ProfilesDir, name)) &&
+                string.Equals(ActiveProfile(), name, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "Switch to another profile before permanently deleting its backups. " +
+                    "Deleting all of \"" + name + "\"'s backups also removes the profile itself.");
 
             int removed = 0;
             foreach (BackupInfo local in ListBackups(name))
@@ -1138,6 +1247,9 @@ namespace SaveDeck
             // save content so no automatic path recreates any of it. (DeleteBackup
             // above already records for "latest"; this also covers legacy-only sets.)
             SaveBackups.RecordDeleted(BackupRoot, name, DeletionSuppressStamp(null, name));
+            // Nothing of this profile's backups exists anywhere now: the profile
+            // itself goes too (final — unlike a Profiles-tab delete).
+            RemoveProfileIfNoBackupsLeft(name, null, null);
             return removed;
         }
 
@@ -1433,16 +1545,23 @@ namespace SaveDeck
             try
             {
                 Directory.CreateDirectory(destTitle);
-                bytes += FileUtil.CopyTree(Path.Combine(sourceTitle, "saves"),
-                    Path.Combine(destTitle, "saves"), progress, "saves");
-                bytes += FileUtil.CopyTree(Path.Combine(sourceTitle, "storage"),
-                    Path.Combine(destTitle, "storage"), progress, "storage");
-                // A duplicate is a copy of the same person, so it keeps the profile settings too.
-                string srcIni = Path.Combine(sourceTitle, "settings.ini");
-                if (File.Exists(srcIni))
+                // Complete title-folder copy (same scope as a snapshot): every entry
+                // except the volatile temp cache, so the duplicate never lacks part
+                // of the source profile's structure.
+                foreach (string entry in Directory.GetFileSystemEntries(sourceTitle))
                 {
-                    File.Copy(srcIni, Path.Combine(destTitle, "settings.ini"), true);
-                    try { bytes += new FileInfo(srcIni).Length; } catch { }
+                    string entryName = Path.GetFileName(entry);
+                    if (SaveBackups.IsVolatileEntry(entryName)) continue;
+                    if (Directory.Exists(entry))
+                    {
+                        if (FileUtil.IsBrokenLink(entry)) continue;
+                        bytes += FileUtil.CopyTree(entry, Path.Combine(destTitle, entryName), progress, entryName);
+                    }
+                    else if (File.Exists(entry))
+                    {
+                        File.Copy(entry, Path.Combine(destTitle, entryName), true);
+                        try { bytes += new FileInfo(entry).Length; } catch { }
+                    }
                 }
 
                 // A duplicate must be a fully independent profile: private files only,
