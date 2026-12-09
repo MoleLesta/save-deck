@@ -14,7 +14,7 @@ namespace SaveDeck
     public static class AppPaths
     {
         /// <summary>App release version (also stamped into the exe assembly info).</summary>
-        public const string AppVersion = "1.0.1";
+        public const string AppVersion = "1.0.2";
 
         public static string LocalAppData
         {

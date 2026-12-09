@@ -1313,13 +1313,11 @@ namespace SaveDeck
                 throw;
             }
 
-            // Independence also covers backups: the duplicate starts with NO backup
-            // entry of its own (nothing is synced or inherited from the source
-            // profile). Its birth content is tombstoned, so automatic backup paths
-            // stay away until this profile's saves actually change; a manual backup
-            // works at any time and clears the tombstone.
-            SaveBackups.RecordDeleted(BackupRoot, destName,
-                SaveBackups.Fingerprint(Path.Combine(ProfilesDir, destName, TitleId)));
+            // Backup independence: nothing from the source profile's backup store is
+            // copied or linked here. The duplicate then follows the normal lifecycle
+            // under its own name only — its first backup is made from its own folder,
+            // stored under its own name, uploads under its own name, and can be
+            // deleted/diverged without ever touching the source profile.
             return bytes;
         }
 
@@ -1374,8 +1372,13 @@ namespace SaveDeck
         }
 
         /// <summary>
-        /// Best-effort: move a renamed profile's snapshots to the new name so its backups
-        /// stay attached to it instead of looking like a deleted old profile.
+        /// A rename is an identity migration, not a new profile: every copy of this
+        /// profile's backups moves to the new name — local managed root, external
+        /// mirror, Drive-folder mirror and the Drive folder itself — and the
+        /// profile= line inside each snapshot follows. Copies that cannot be reached
+        /// right now (offline/unplugged) are recorded in the rename journal and
+        /// healed by the next cloud listing. Best effort per store: a store that
+        /// cannot be reached never blocks the rename.
         /// </summary>
         private void MigrateBackupsOnRename(string oldName, string newName)
         {
@@ -1383,11 +1386,54 @@ namespace SaveDeck
             {
                 string root = BackupRoot;
                 SaveBackups.RenameDeleted(root, oldName, newName);
+                SaveBackups.RecordRename(root, oldName, newName);
                 string srcDir = SaveBackups.ProfileRoot(root, oldName);
                 string dstDir = SaveBackups.ProfileRoot(root, newName);
-                if (!Directory.Exists(srcDir)) return;
-                if (!Directory.Exists(dstDir)) Directory.Move(srcDir, dstDir);
-                foreach (string snap in Directory.GetDirectories(dstDir))
+                bool caseOnly = string.Equals(SaveBackups.SafeName(oldName),
+                    SaveBackups.SafeName(newName), StringComparison.OrdinalIgnoreCase);
+
+                if (caseOnly)
+                {
+                    // Same folder on disk everywhere; only the metadata name changes case.
+                    RewriteSnapshotProfileNames(srcDir, newName);
+                }
+                else if (Directory.Exists(srcDir))
+                {
+                    if (!Directory.Exists(dstDir))
+                    {
+                        Directory.Move(srcDir, dstDir);
+                        RewriteSnapshotProfileNames(dstDir, newName);
+                    }
+                    else if (SaveBackups.List(root, newName).Count == 0)
+                    {
+                        // Destination is an empty shell (no managed snapshots): replace it.
+                        SaveBackups.PruneEmptyProfileFolder(root, newName);
+                        if (Directory.Exists(dstDir)) FileUtil.DeleteTreeSafe(dstDir);
+                        if (!Directory.Exists(dstDir))
+                        {
+                            Directory.Move(srcDir, dstDir);
+                            RewriteSnapshotProfileNames(dstDir, newName);
+                        }
+                    }
+                    // Destination already holds another profile's snapshots (the new
+                    // name was used before): never merge or overwrite — the source
+                    // stays under the old name and the journal keeps the link visible
+                    // to the cloud heal instead of silently mixing identities.
+                }
+            }
+            catch { }
+
+            try { CloudSync.RenameExternalProfile(Config, oldName, newName); } catch { }
+            try { CloudSync.RenameLocalMirrorProfile(Config, oldName, newName); } catch { }
+            try { CloudSync.RenameCloudProfile(Config, oldName, newName); } catch { }
+        }
+
+        private static void RewriteSnapshotProfileNames(string profileDir, string newName)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(profileDir) || !Directory.Exists(profileDir)) return;
+                foreach (string snap in Directory.GetDirectories(profileDir))
                 {
                     string ini = Path.Combine(snap, SaveBackups.MetaName);
                     if (!File.Exists(ini)) continue;

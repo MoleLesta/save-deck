@@ -656,6 +656,7 @@ namespace SaveDeck
             {
                 string root = Path.Combine(cfg.CloudDrivePath, RootFolderName);
                 if (!Directory.Exists(root)) return result;
+                if (!string.IsNullOrEmpty(backupRoot)) HealRenamedLocalMirror(root, backupRoot);
                 foreach (string profileDir in Directory.GetDirectories(root))
                 {
                     // Manage the mirror: drop legacy timestamp folders once this profile
@@ -686,7 +687,8 @@ namespace SaveDeck
                         info.CloudOnly = true;
                         info.CloudDir = snapDir;
                         info.CloudName = snapName;
-                        if (string.IsNullOrEmpty(info.Profile)) info.Profile = Path.GetFileName(profileDir);
+                        // Folder name is the mirror identity (see the OAuth listing).
+                        info.Profile = Path.GetFileName(profileDir);
                         result.Add(info);
                     }
                 }
@@ -694,6 +696,89 @@ namespace SaveDeck
             catch { }
             SortCloudBackups(result);
             return result;
+        }
+
+        /// <summary>
+        /// Mirror counterpart of HealRenamedCloudProfiles: a mirror profile folder
+        /// with no matching local profile is renamed to the current name (journal or
+        /// exact snapshot lineage), or removed when the new-name folder already
+        /// holds the snapshot. Keeps the folder mirror from forking a renamed
+        /// profile into two backup identities.
+        /// </summary>
+        private static void HealRenamedLocalMirror(string mirrorRoot, string backupRoot)
+        {
+            try
+            {
+                // Mirror layout: profile folders directly under mirrorRoot.
+                string mirrorSnapshots = mirrorRoot;
+                if (!Directory.Exists(mirrorSnapshots)) return;
+                Dictionary<string, string> journal = SaveBackups.RenameMap(backupRoot);
+                List<string> localNames = SaveBackups.Profiles(backupRoot);
+                Dictionary<string, BackupInfo> localLatest =
+                    new Dictionary<string, BackupInfo>(StringComparer.OrdinalIgnoreCase);
+                foreach (string n in localNames)
+                    localLatest[SaveBackups.SafeName(n)] = SaveBackups.Latest(backupRoot, n);
+
+                foreach (string profileDir in Directory.GetDirectories(mirrorSnapshots))
+                {
+                    string folderName = Path.GetFileName(profileDir);
+                    string pKey = SaveBackups.SafeName(folderName);
+                    if (localLatest.ContainsKey(pKey)) continue;
+
+                    string target = "";
+                    string resolved = SaveBackups.ResolveRename(journal, folderName);
+                    if (resolved.Length > 0)
+                    {
+                        foreach (string n in localNames)
+                        {
+                            if (string.Equals(SaveBackups.SafeName(n), SaveBackups.SafeName(resolved),
+                                    StringComparison.OrdinalIgnoreCase)) { target = n; break; }
+                        }
+                    }
+                    if (target.Length == 0)
+                    {
+                        BackupInfo mirrorLatest = SaveBackups.Read(
+                            Path.Combine(mirrorSnapshots, folderName, SaveBackups.LatestName));
+                        if (mirrorLatest != null && mirrorLatest.Stamp.Length > 0 &&
+                            mirrorLatest.Created != DateTime.MinValue)
+                        {
+                            foreach (string n in localNames)
+                            {
+                                BackupInfo ll;
+                                if (!localLatest.TryGetValue(SaveBackups.SafeName(n), out ll) || ll == null)
+                                    continue;
+                                if (string.Equals(ll.Stamp, mirrorLatest.Stamp, StringComparison.Ordinal) &&
+                                    ll.Created.Ticks == mirrorLatest.Created.Ticks)
+                                { target = n; break; }
+                            }
+                        }
+                    }
+                    if (target.Length == 0) continue;
+
+                    string dst = Path.Combine(mirrorSnapshots, SaveBackups.SafeName(target));
+                    try
+                    {
+                        if (!Directory.Exists(dst))
+                        {
+                            Directory.Move(profileDir, dst);
+                            RewriteMirrorProfileIni(dst, target);
+                        }
+                        else
+                        {
+                            FileUtil.DeleteTreeSafe(profileDir);
+                        }
+                        SaveBackups.ClearRename(backupRoot, folderName);
+                    }
+                    catch { }
+                }
+
+                foreach (string key in new List<string>(journal.Keys))
+                {
+                    if (!Directory.Exists(Path.Combine(mirrorSnapshots, key)))
+                        SaveBackups.ClearRename(backupRoot, key);
+                }
+            }
+            catch { }
         }
 
         private static List<BackupInfo> ListCloudBackupsOAuth(AppConfig cfg)
@@ -736,7 +821,10 @@ namespace SaveDeck
                     catch { continue; }
                     BackupInfo info = SaveBackups.ParseMeta(text, "");
                     if (info == null) continue;
-                    if (string.IsNullOrEmpty(info.Profile)) info.Profile = profileFolderName;
+                    // The Drive folder name is the cloud identity of the profile; a
+                    // stale profile= inside backup.ini (e.g. after a rename that
+                    // could not reach Drive) must not split the listing.
+                    info.Profile = profileFolderName;
                     info.CloudOnly = true;
                     info.CloudId = snapEntry.Value;
                     info.CloudName = snapEntry.Key;
@@ -752,9 +840,141 @@ namespace SaveDeck
                     try { DeleteRemoteTree(cfg, emptyId); }
                     catch (Exception ex) { LogCloud(ex); }
                 }
+                result = HealRenamedCloudProfiles(cfg, result, backupRoot, rootListing);
                 result = PruneCloudLegacy(cfg, result, backupRoot);
             }
             return result;
+        }
+
+        /// <summary>
+        /// Heals renamed-profile residue in Drive. A cloud profile folder whose name
+        /// has no local profile is a rename leftover when (a) the rename journal maps
+        /// it to a still-existing profile, or (b) its cloud "latest" is the exact same
+        /// snapshot lineage (identical stamp AND creation time) as that profile's
+        /// local latest — the same snapshot file under the old name, which a merely
+        /// duplicated profile never produces (a duplicate gets a fresh snapshot).
+        /// The old folder is renamed to the current name, or deleted bottom-up when
+        /// the new-name folder already holds the snapshot. Runs only on the managing
+        /// listing path; failures are logged and the entries stay listed.
+        /// </summary>
+        private static List<BackupInfo> HealRenamedCloudProfiles(AppConfig cfg, List<BackupInfo> result,
+            string backupRoot, FolderListing rootListing)
+        {
+            try
+            {
+                if (result == null || string.IsNullOrEmpty(backupRoot) || rootListing == null)
+                    return result;
+                Dictionary<string, string> journal = SaveBackups.RenameMap(backupRoot);
+                List<string> localNames = SaveBackups.Profiles(backupRoot);
+                Dictionary<string, BackupInfo> localLatest =
+                    new Dictionary<string, BackupInfo>(StringComparer.OrdinalIgnoreCase);
+                foreach (string n in localNames)
+                    localLatest[SaveBackups.SafeName(n)] = SaveBackups.Latest(backupRoot, n);
+
+                List<string> cloudFolders = new List<string>();
+                foreach (KeyValuePair<string, string> e in rootListing.IdByName)
+                {
+                    string mime;
+                    if (rootListing.MimeByName.TryGetValue(e.Key, out mime) && mime == FolderMime)
+                        cloudFolders.Add(e.Key);
+                }
+
+                foreach (string folderName in cloudFolders)
+                {
+                    string pKey = SaveBackups.SafeName(folderName);
+                    if (localLatest.ContainsKey(pKey)) continue;
+
+                    string target = "";
+                    string resolved = SaveBackups.ResolveRename(journal, folderName);
+                    if (resolved.Length > 0)
+                    {
+                        foreach (string n in localNames)
+                        {
+                            if (string.Equals(SaveBackups.SafeName(n), SaveBackups.SafeName(resolved),
+                                    StringComparison.OrdinalIgnoreCase)) { target = n; break; }
+                        }
+                    }
+                    if (target.Length == 0)
+                    {
+                        BackupInfo cloudLatest = null;
+                        foreach (BackupInfo info in result)
+                        {
+                            if (string.Equals(SaveBackups.SafeName(info.Profile), pKey,
+                                    StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(SnapshotNameOf(info), SaveBackups.LatestName,
+                                    StringComparison.OrdinalIgnoreCase))
+                            { cloudLatest = info; break; }
+                        }
+                        if (cloudLatest != null && cloudLatest.Stamp.Length > 0 &&
+                            cloudLatest.Created != DateTime.MinValue)
+                        {
+                            foreach (string n in localNames)
+                            {
+                                BackupInfo ll;
+                                if (!localLatest.TryGetValue(SaveBackups.SafeName(n), out ll) || ll == null)
+                                    continue;
+                                if (string.Equals(ll.Stamp, cloudLatest.Stamp, StringComparison.Ordinal) &&
+                                    ll.Created.Ticks == cloudLatest.Created.Ticks)
+                                { target = n; break; }
+                            }
+                        }
+                    }
+                    if (target.Length == 0) continue;
+
+                    string folderId;
+                    if (!rootListing.IdByName.TryGetValue(folderName, out folderId) ||
+                        string.IsNullOrEmpty(folderId)) continue;
+                    bool targetExists = false;
+                    foreach (string cf in cloudFolders)
+                    {
+                        if (string.Equals(SaveBackups.SafeName(cf), SaveBackups.SafeName(target),
+                                StringComparison.OrdinalIgnoreCase)) { targetExists = true; break; }
+                    }
+                    try
+                    {
+                        if (!targetExists)
+                        {
+                            string escaped = target.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                            byte[] body = Encoding.UTF8.GetBytes("{\"name\":\"" + escaped + "\"}");
+                            ApiRequest(cfg, "PATCH",
+                                "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(folderId),
+                                body, "application/json");
+                            foreach (BackupInfo info in result)
+                            {
+                                if (string.Equals(SaveBackups.SafeName(info.Profile), pKey,
+                                        StringComparison.OrdinalIgnoreCase))
+                                    info.Profile = target;
+                            }
+                        }
+                        else
+                        {
+                            DeleteRemoteTree(cfg, folderId);
+                            result.RemoveAll(delegate(BackupInfo b)
+                            {
+                                return string.Equals(SaveBackups.SafeName(b.Profile), pKey,
+                                    StringComparison.OrdinalIgnoreCase);
+                            });
+                        }
+                        SaveBackups.ClearRename(backupRoot, folderName);
+                    }
+                    catch (Exception ex) { LogCloud(ex); }
+                }
+
+                // Journal entries whose old folder is already gone were healed at
+                // rename time (or the profile was never uploaded): forget them.
+                foreach (string key in new List<string>(journal.Keys))
+                {
+                    bool present = false;
+                    foreach (string cf in cloudFolders)
+                    {
+                        if (string.Equals(SaveBackups.SafeName(cf), key,
+                                StringComparison.OrdinalIgnoreCase)) { present = true; break; }
+                    }
+                    if (!present) SaveBackups.ClearRename(backupRoot, key);
+                }
+                return result;
+            }
+            catch { return result; }
         }
 
         /// <summary>
@@ -1517,6 +1737,123 @@ namespace SaveDeck
                 return removed;
             }
             catch { return 0; }
+        }
+
+        // ---- Profile rename propagation ----
+        // Renaming a profile renames its backup identity in every store. Each helper
+        // is best effort: an unreachable store is left for the rename journal +
+        // listing-time heal (see SaveBackups.RecordRename).
+
+        private static void RewriteMirrorProfileIni(string profileDir, string newName)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(profileDir) || !Directory.Exists(profileDir)) return;
+                foreach (string snap in Directory.GetDirectories(profileDir))
+                {
+                    string ini = Path.Combine(snap, SaveBackups.MetaName);
+                    if (!File.Exists(ini)) continue;
+                    try
+                    {
+                        string[] lines = File.ReadAllLines(ini);
+                        bool changed = false;
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            if (lines[i].Trim().StartsWith("profile=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                lines[i] = "profile=" + newName;
+                                changed = true;
+                            }
+                        }
+                        if (changed) File.WriteAllLines(ini, lines, Encoding.UTF8);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static bool MoveMirrorProfileDir(string snapshotsRoot, string oldName, string newName)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(snapshotsRoot) || !Directory.Exists(snapshotsRoot))
+                    return false;
+                string src = Path.Combine(snapshotsRoot, SaveBackups.SafeName(oldName));
+                string dst = Path.Combine(snapshotsRoot, SaveBackups.SafeName(newName));
+                if (!Directory.Exists(src)) return false;
+                if (string.Equals(SaveBackups.SafeName(oldName), SaveBackups.SafeName(newName),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    RewriteMirrorProfileIni(src, newName);
+                    return true;
+                }
+                if (Directory.Exists(dst))
+                {
+                    // Replace only an empty shell (no snapshot metadata inside).
+                    bool shell = true;
+                    foreach (string snap in Directory.GetDirectories(dst))
+                    {
+                        if (File.Exists(Path.Combine(snap, SaveBackups.MetaName))) { shell = false; break; }
+                    }
+                    if (!shell) return false;
+                    FileUtil.DeleteTreeSafe(dst);
+                }
+                Directory.Move(src, dst);
+                RewriteMirrorProfileIni(dst, newName);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Renames one profile's folder on the external mirror (best effort).</summary>
+        public static void RenameExternalProfile(AppConfig cfg, string oldName, string newName)
+        {
+            try
+            {
+                if (cfg == null || string.IsNullOrEmpty(cfg.ExternalMirrorPath)) return;
+                string snapshots = SaveBackups.SnapshotsRoot(
+                    Path.GetFullPath(cfg.ExternalMirrorPath).TrimEnd('\\'));
+                MoveMirrorProfileDir(snapshots, oldName, newName);
+            }
+            catch (Exception ex) { LogCloud(ex); }
+        }
+
+        /// <summary>Renames one profile's folder in the Drive-folder mirror (best effort).
+        /// Mirror layout: profile folders sit directly under the root folder.</summary>
+        public static void RenameLocalMirrorProfile(AppConfig cfg, string oldName, string newName)
+        {
+            try
+            {
+                if (cfg == null || string.IsNullOrEmpty(cfg.CloudDrivePath)) return;
+                string root = Path.Combine(cfg.CloudDrivePath, RootFolderName);
+                MoveMirrorProfileDir(root, oldName, newName);
+            }
+            catch (Exception ex) { LogCloud(ex); }
+        }
+
+        /// <summary>
+        /// Renames one profile's folder in Drive (API). Best effort: when the new-name
+        /// folder already exists the old one is left for the listing-time heal (which
+        /// deletes it when it is the same rolling snapshot under the old name).
+        /// </summary>
+        public static void RenameCloudProfile(AppConfig cfg, string oldName, string newName)
+        {
+            try
+            {
+                if (cfg == null || !IsSignedIn(cfg)) return;
+                bool caseOnly = string.Equals(SaveBackups.SafeName(oldName),
+                    SaveBackups.SafeName(newName), StringComparison.OrdinalIgnoreCase);
+                if (!caseOnly && RemoteProfileFolderId(cfg, newName).Length > 0) return;
+                string id = RemoteProfileFolderId(cfg, oldName);
+                if (id.Length == 0) return;
+                string escaped = (newName ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+                byte[] body = Encoding.UTF8.GetBytes("{\"name\":\"" + escaped + "\"}");
+                ApiRequest(cfg, "PATCH",
+                    "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(id),
+                    body, "application/json");
+            }
+            catch (Exception ex) { LogCloud(ex); }
         }
 
         private static void DownloadFolder(AppConfig cfg, string folderId, string destDir,

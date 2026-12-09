@@ -1122,17 +1122,69 @@ namespace SaveDeck
                 "duplicate carries the source profile settings.ini");
             Check(FileUtil.CountReparsePoints(Path.Combine(profiles, "AlphaCopy")) == 0,
                 "duplicate contains no links into the source profile");
-            // Independence covers backups too: no entry is synced from the source at
-            // birth; once the copy's own saves change it gets its own backup.
+            // Independence covers backups too: the duplicate follows the normal
+            // lifecycle under its OWN name only — its first backup is made from its
+            // own folder (nothing copied from the source's backup store), the source
+            // profile's backups are untouched, and later divergence updates only it.
             BackupAttempt copyBirth = m.AutoBackup("AlphaCopy", "auto sync", null);
-            Check(copyBirth.Backup == null && m.ListBackups("AlphaCopy").Count == 0 &&
+            BackupInfo copyLatestBirth = copyBirth.Backup;
+            Check(copyLatestBirth != null && copyLatestBirth.Profile == "AlphaCopy" &&
+                  m.ListBackups("AlphaCopy").Count == 1 &&
                   m.ListBackups("Alpha").Count == alphaBackupCount,
-                "duplicate starts with no backup synced from the source profile");
+                "duplicate gets its own first backup under its own name, source untouched");
             Write(Path.Combine(profiles, "AlphaCopy", id, "saves", "slot1", "save.dat"), "copy-diverged");
             BackupAttempt copyOwn = m.AutoBackup("AlphaCopy", "auto sync", null);
             Check(copyOwn.Backup != null && m.ListBackups("AlphaCopy").Count == 1 &&
                   m.ListBackups("Alpha").Count == alphaBackupCount,
                 "duplicate backs up its own changed saves independently");
+            // Deleting the duplicate's backup tombstones it like any other profile.
+            m.DeleteBackup(m.ListBackups("AlphaCopy")[0]);
+            BackupAttempt copyDeleted = m.AutoBackup("AlphaCopy", "auto sync", null);
+            Check(copyDeleted.Backup == null && copyDeleted.Skipped &&
+                  m.ListBackups("AlphaCopy").Count == 0,
+                "deleted duplicate backup is not recreated by auto-backup");
+
+            // Rename is an identity migration everywhere: local root, Drive-folder
+            // mirror and external mirror all move to the new name (metadata too),
+            // the journal records it, and mirror residue under the old name is
+            // healed by the next listing instead of forking a second profile.
+            cfg.CloudEnabled = false; // no async mirror races around the fixture
+            BackupInfo copyManual = m.BackupProfile("AlphaCopy", "manual", null);
+            if (string.IsNullOrEmpty(cfg.CloudDrivePath))
+                cfg.CloudDrivePath = Path.Combine(root, "gdrive");
+            CloudSync.UploadSnapshotLocal(cfg, copyManual, null);
+            string mirrorSnaps = Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups");
+            string extSnaps = Path.Combine(extMirror, "snapshots");
+            FileUtil.CopyTree(copyManual.Dir, Path.Combine(extSnaps, "AlphaCopy", "latest"), null, "backup");
+            string extPathBeforeRename = cfg.ExternalMirrorPath;
+            cfg.ExternalMirrorPath = extMirror;
+            m.RenameProfile("AlphaCopy", "AlphaRenamed");
+            cfg.ExternalMirrorPath = extPathBeforeRename;
+            BackupInfo renamedLocal = SaveBackups.Latest(cfg.BackupDir, "AlphaRenamed");
+            Check(m.ListBackups("AlphaCopy").Count == 0 && renamedLocal != null &&
+                  renamedLocal.Profile == "AlphaRenamed",
+                "rename moves the local backup identity to the new name");
+            Check(Directory.Exists(Path.Combine(mirrorSnaps, "AlphaRenamed", "latest")) &&
+                  !Directory.Exists(Path.Combine(mirrorSnaps, "AlphaCopy")) &&
+                  SaveBackups.Read(Path.Combine(mirrorSnaps, "AlphaRenamed", "latest")).Profile == "AlphaRenamed" &&
+                  Directory.Exists(Path.Combine(extSnaps, "AlphaRenamed", "latest")) &&
+                  !Directory.Exists(Path.Combine(extSnaps, "AlphaCopy")) &&
+                  SaveBackups.Read(Path.Combine(extSnaps, "AlphaRenamed", "latest")).Profile == "AlphaRenamed",
+                "rename moves mirror and external identities to the new name");
+            string journalTarget;
+            Check(SaveBackups.RenameMap(cfg.BackupDir).TryGetValue("AlphaCopy", out journalTarget) &&
+                  journalTarget == "AlphaRenamed",
+                "rename is recorded in the rename journal");
+            string residueDir = Path.Combine(mirrorSnaps, "AlphaCopy", "latest");
+            FileUtil.CopyTree(Path.Combine(mirrorSnaps, "AlphaRenamed", "latest"), residueDir, null, "backup");
+            string residueIni = Path.Combine(residueDir, "backup.ini");
+            File.WriteAllText(residueIni,
+                File.ReadAllText(residueIni).Replace("profile=AlphaRenamed", "profile=AlphaCopy"));
+            List<BackupInfo> healedListing = CloudSync.ListCloudBackupsLocal(cfg, cfg.BackupDir);
+            Check(!Directory.Exists(Path.Combine(mirrorSnaps, "AlphaCopy")) &&
+                  healedListing.TrueForAll(delegate(BackupInfo b) { return b.Profile != "AlphaCopy"; }) &&
+                  healedListing.Exists(delegate(BackupInfo b) { return b.Profile == "AlphaRenamed"; }),
+                "listing heals old-name mirror residue instead of showing a forked profile");
 
             string sharedDir = Path.Combine(profiles, "SharedAlias", id);
             Directory.CreateDirectory(sharedDir);

@@ -985,6 +985,29 @@ namespace SaveDeck
             if (cloudUploadButton != null) cloudUploadButton.Enabled = false;
             SetStatus("Uploading all backups to Google Drive in the background - you can keep using the app...", Theme.Cyan);
             string root = manager.BackupRoot;
+            // Uploading only pushes snapshots that exist locally. Say so plainly when
+            // a live profile has saves but no local backup yet, instead of reporting
+            // a misleading "all backed up".
+            string noLocalNote = "";
+            try
+            {
+                string missing = "";
+                int missingCount = 0;
+                foreach (ProfileInfo pi in manager.ListProfiles())
+                {
+                    if (pi == null || !pi.SavesHaveFiles) continue;
+                    if (manager.ListBackups(pi.Name).Count == 0)
+                    {
+                        missingCount++;
+                        if (missing.Length > 0) missing += ", ";
+                        missing += "\"" + pi.Name + "\"";
+                    }
+                }
+                if (missingCount > 0)
+                    noLocalNote = " " + missingCount + (missingCount == 1 ? " profile has" : " profiles have") +
+                        " no local backup yet (" + missing + ") - select it and press Back up now to create one.";
+            }
+            catch { }
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int uploaded = 0;
@@ -1016,11 +1039,16 @@ namespace SaveDeck
                             SetStatus("Upload failed: " + error.Message, Theme.Red);
                             ShowError("Upload failed", error);
                         }
+                        else if (uploaded == 0 && noLocalNote.Length > 0)
+                        {
+                            SetStatus("✓ Existing backups are already in Google Drive." + noLocalNote, Theme.Amber);
+                        }
                         else
                         {
-                            SetStatus(uploaded == 0
+                            SetStatus((uploaded == 0
                                 ? "✓ All backups are already in Google Drive."
-                                : "✓ Uploaded " + uploaded + " file(s) to Google Drive. Your backups are now in the cloud too.", Theme.Green);
+                                : "✓ Uploaded " + uploaded + " file(s) to Google Drive. Your backups are now in the cloud too.") +
+                                noLocalNote, Theme.Green);
                         }
                     }));
                 }

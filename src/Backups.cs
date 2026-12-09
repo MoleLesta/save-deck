@@ -889,6 +889,108 @@ namespace SaveDeck
             RecordDeleted(root, newProfile, stamp);
         }
 
+        // ---- Rename journal ----
+        // A rename must never fork a profile's backup identity. The rename itself
+        // moves every local copy immediately; copies that cannot be reached at that
+        // moment (Drive offline, external drive unplugged) are recorded here and
+        // healed by the next cloud listing: the old cloud folder is renamed to the
+        // new name, or deleted when the new-name folder already holds the same
+        // rolling snapshot. Entries are cleared once the old folder is gone.
+
+        public const string RenamedMetaName = "renamed-profiles.ini";
+
+        private static string RenamedFile(string root)
+        {
+            return Path.Combine(root, RenamedMetaName);
+        }
+
+        /// <summary>Recorded renames: old SafeName -> current profile name.</summary>
+        public static Dictionary<string, string> RenameMap(string root)
+        {
+            Dictionary<string, string> map =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string file = RenamedFile(root);
+                if (!File.Exists(file)) return map;
+                foreach (string raw in File.ReadAllLines(file))
+                {
+                    string line = (raw ?? "").Trim();
+                    int tab = line.IndexOf('\t');
+                    if (tab <= 0) continue;
+                    string key = SafeName(line.Substring(0, tab).Trim());
+                    string value = line.Substring(tab + 1).Trim();
+                    if (value.Length > 0) map[key] = value;
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        private static void WriteRenames(string root, Dictionary<string, string> map)
+        {
+            try
+            {
+                string file = RenamedFile(root);
+                if (map == null || map.Count == 0)
+                {
+                    if (File.Exists(file)) File.Delete(file);
+                    return;
+                }
+                Directory.CreateDirectory(root);
+                StringBuilder sb = new StringBuilder();
+                List<string> keys = new List<string>(map.Keys);
+                keys.Sort(StringComparer.OrdinalIgnoreCase);
+                foreach (string key in keys)
+                    sb.AppendLine(key + "\t" + map[key]);
+                File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        /// <summary>Records oldName -> newName, collapsing chains (A-&gt;B then B-&gt;C leaves A-&gt;C).</summary>
+        public static void RecordRename(string root, string oldProfile, string newProfile)
+        {
+            if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(oldProfile) ||
+                string.IsNullOrEmpty(newProfile)) return;
+            string oldKey = SafeName(oldProfile);
+            if (string.Equals(oldKey, SafeName(newProfile), StringComparison.OrdinalIgnoreCase))
+                return; // case-only rename: same folder identity everywhere
+            Dictionary<string, string> map = RenameMap(root);
+            foreach (string key in new List<string>(map.Keys))
+            {
+                if (string.Equals(SafeName(map[key]), oldKey, StringComparison.OrdinalIgnoreCase))
+                    map[key] = newProfile;
+            }
+            map[oldKey] = newProfile;
+            WriteRenames(root, map);
+        }
+
+        /// <summary>Forgets one journal entry (its old cloud folder has been healed or is gone).</summary>
+        public static void ClearRename(string root, string oldProfile)
+        {
+            if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(oldProfile)) return;
+            Dictionary<string, string> map = RenameMap(root);
+            if (map.Remove(SafeName(oldProfile))) WriteRenames(root, map);
+        }
+
+        /// <summary>Final name for a journal old-name, following the chain, or "".</summary>
+        public static string ResolveRename(Dictionary<string, string> map, string oldProfile)
+        {
+            if (map == null || map.Count == 0 || string.IsNullOrEmpty(oldProfile)) return "";
+            string current = (oldProfile ?? "").Trim();
+            for (int i = 0; i < 16; i++)
+            {
+                string next;
+                string key = SafeName(current);
+                if (!map.TryGetValue(key, out next) || string.IsNullOrEmpty(next)) break;
+                if (string.Equals(SafeName(next), key, StringComparison.OrdinalIgnoreCase)) break;
+                current = next.Trim();
+            }
+            return string.Equals(SafeName(current), SafeName(oldProfile),
+                StringComparison.OrdinalIgnoreCase) ? "" : current;
+        }
+
         /// <summary>True only for snapshots\&lt;profile&gt;\&lt;snapshot&gt; with our metadata.</summary>
         public static bool IsManagedSnapshot(string root, string dir)
         {
