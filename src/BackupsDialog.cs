@@ -298,17 +298,21 @@ namespace SaveDeck
         private void RefreshCloudUi()
         {
             bool signed = CloudSync.IsSignedIn(config);
+            bool folderMode = !string.IsNullOrEmpty(config.CloudDrivePath);
+            bool connected = signed || folderMode;
             if (cloudSignButton != null)
-                cloudSignButton.Text = signed ? "Sign out" : "Sign in to Google";
+                cloudSignButton.Text = connected ? "Disconnect" : "Sign in to Google";
             if (cloudStatusLabel != null)
             {
-                cloudStatusLabel.Text = signed
-                    ? "Google Drive: " + (string.IsNullOrEmpty(config.CloudEmail) ? "signed in" : config.CloudEmail) +
-                      " - new backups upload automatically."
-                    : "Google Drive: not signed in. Local backups still work as before.";
-                cloudStatusLabel.ForeColor = signed ? Theme.Muted : Theme.Faint;
+                cloudStatusLabel.Text = folderMode && !signed
+                    ? "Google Drive folder connected - new backups sync through the Google Drive app."
+                    : signed
+                        ? "Google Drive: " + (string.IsNullOrEmpty(config.CloudEmail) ? "signed in" : config.CloudEmail) +
+                          " - new backups upload automatically."
+                        : "Google Drive: not connected. Local backups still work as before.";
+                cloudStatusLabel.ForeColor = connected ? Theme.Muted : Theme.Faint;
             }
-            if (cloudUploadButton != null) cloudUploadButton.Enabled = signed;
+            if (cloudUploadButton != null) cloudUploadButton.Enabled = connected;
         }
 
         private void CloudSignInOut()
@@ -319,16 +323,43 @@ namespace SaveDeck
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            if (CloudSync.IsSignedIn(config))
+            if (CloudSync.IsSignedIn(config) || !string.IsNullOrEmpty(config.CloudDrivePath))
             {
                 config.CloudEnabled = false;
                 config.CloudRefreshToken = "";
                 config.CloudEmail = "";
                 config.CloudFolderId = "";
+                config.CloudDrivePath = "";
                 config.Save(AppPaths.ConfigFile);
                 RefreshCloudUi();
                 RefreshButtons();
-                SetStatus("Signed out of Google Drive. Local backups are unchanged.", Theme.Cyan);
+                SetStatus("Disconnected from Google Drive. Local backups are unchanged.", Theme.Cyan);
+                return;
+            }
+
+            // Easiest path first: Google Drive for desktop, already signed in by Google.
+            string driveFolder = CloudSync.FindGoogleDriveFolder();
+            if (driveFolder != null)
+            {
+                config.CloudDrivePath = driveFolder;
+                config.CloudEnabled = true;
+                config.Save(AppPaths.ConfigFile);
+                RefreshCloudUi();
+                RefreshButtons();
+                SetStatus("Connected to your Google Drive folder. Uploading existing backups...", Theme.Green);
+                CloudUploadAll();
+                return;
+            }
+
+            try { Process.Start("https://drive.google.com/drive/my-drive"); } catch { }
+            if (MessageBox.Show(this,
+                    "Google Drive for desktop was not found on this PC.\n\n" +
+                    "Install it and sign in once (Google handles that sign-in), then press this button again — backups then sync automatically.\n\n" +
+                    "Continue with browser sign-in using an OAuth client ID/secret instead?",
+                    "Sign in to Google", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                SetStatus("Install Google Drive for desktop, sign in there, then press Sign in to Google again.", Theme.Amber);
                 return;
             }
             if (string.IsNullOrEmpty(config.CloudClientId))
@@ -366,11 +397,17 @@ namespace SaveDeck
 
         private void CloudUploadAll()
         {
-            if (!CloudSync.IsSignedIn(config)) return;
+            bool folderMode = !string.IsNullOrEmpty(config.CloudDrivePath) && !CloudSync.IsSignedIn(config);
+            if (!folderMode && !CloudSync.IsSignedIn(config)) return;
             SetStatus("Uploading backups to Google Drive...", Theme.Cyan);
             Exception error;
             int uploaded = ProgressDialog.Run<int>(this, "Uploading backups",
-                delegate(Action<string> report) { return CloudSync.UploadAll(config, manager.BackupRoot, report); }, out error);
+                delegate(Action<string> report)
+                {
+                    return folderMode
+                        ? CloudSync.UploadAllLocal(config, manager.BackupRoot, report)
+                        : CloudSync.UploadAll(config, manager.BackupRoot, report);
+                }, out error);
             if (error != null)
             {
                 SetStatus("Upload failed: " + error.Message, Theme.Red);
@@ -449,7 +486,8 @@ namespace SaveDeck
             deleteButton.Enabled = has;
             autoToggle.Enabled = !running;
             if (cloudSignButton != null) cloudSignButton.Enabled = !running;
-            if (cloudUploadButton != null) cloudUploadButton.Enabled = CloudSync.IsSignedIn(config) && !running;
+            if (cloudUploadButton != null)
+                cloudUploadButton.Enabled = (CloudSync.IsSignedIn(config) || !string.IsNullOrEmpty(config.CloudDrivePath)) && !running;
             if (running && statusLabel != null)
                 SetStatus("Close the game before backing up or restoring saves.", Theme.Amber);
             else if (!exists && !string.IsNullOrEmpty(profileName) && statusLabel != null)

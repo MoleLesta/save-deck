@@ -757,6 +757,24 @@ namespace SaveDeck
             catch (CloudException) { uploadRefused = true; }
             Check(uploadRefused, "upload refuses to run while signed out");
 
+            string driveFolder = CloudSync.FindGoogleDriveFolder();
+            Check(driveFolder == null || Directory.Exists(driveFolder),
+                "Drive folder detection is safe when Drive is absent");
+
+            AppConfig mirrorCfg = new AppConfig();
+            mirrorCfg.CloudEnabled = true;
+            mirrorCfg.CloudDrivePath = Path.Combine(root, "cloud-mirror");
+            BackupInfo mirrorInfo = new BackupInfo();
+            mirrorInfo.Profile = "Alpha";
+            mirrorInfo.Dir = m.ListBackups("Alpha")[0].Dir;
+            int mirrored = CloudSync.UploadSnapshotLocal(mirrorCfg, mirrorInfo, null);
+            Check(mirrored > 0 &&
+                  File.Exists(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha",
+                      Path.GetFileName(mirrorInfo.Dir), "backup.ini")),
+                "folder mirror copies a whole snapshot into the Drive folder");
+            Check(CloudSync.UploadSnapshotLocal(mirrorCfg, mirrorInfo, null) == 0,
+                "folder mirror skips a snapshot already copied");
+
             Console.WriteLine("Profile separation (no shared aliases)");
             string nameError;
             Check(!Manager.IsValidProfileName(".hidden", out nameError) &&

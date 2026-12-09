@@ -21,9 +21,10 @@ folder with the runner executable.
 
 ## Cloud backup (optional)
 
-In **Save backups**, sign in with Google Drive using an OAuth client ID/secret
-from Google Cloud Console (Drive API enabled). New backups then upload
-automatically to a `SaveDeck Backups` folder in Drive; **Upload backups**
+In **Save backups**, press **Sign in to Google**. With the Google Drive
+desktop app installed it connects to that folder automatically and copies
+sync through it; otherwise it opens a browser sign-in using an OAuth client
+ID/secret from Google Cloud Console (Drive API enabled). **Upload backups**
 sends existing ones.
 
 ## Safety

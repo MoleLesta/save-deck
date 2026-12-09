@@ -65,6 +65,8 @@ namespace SaveDeck
         public string CloudRefreshToken = "";
         public string CloudFolderId = "";
         public string CloudEmail = "";
+        /// <summary>Local Google Drive for Desktop folder mirror path (no OAuth needed).</summary>
+        public string CloudDrivePath = "";
 
         public static AppConfig Load(string path)
         {
@@ -102,6 +104,7 @@ namespace SaveDeck
                     else if (k == "cloudrefresh") c.CloudRefreshToken = v;
                     else if (k == "cloudfolder") c.CloudFolderId = v;
                     else if (k == "cloudemail") c.CloudEmail = v;
+                    else if (k == "clouddrivepath") c.CloudDrivePath = v;
                 }
             }
             catch { }
@@ -134,6 +137,7 @@ namespace SaveDeck
                 sb.AppendLine("cloudrefresh=" + (CloudRefreshToken ?? ""));
                 sb.AppendLine("cloudfolder=" + (CloudFolderId ?? ""));
                 sb.AppendLine("cloudemail=" + (CloudEmail ?? ""));
+                sb.AppendLine("clouddrivepath=" + (CloudDrivePath ?? ""));
                 // Atomic save: a crash mid-write must never truncate the settings file.
                 string tmp = path + ".tmp";
                 File.WriteAllText(tmp, sb.ToString(), Encoding.UTF8);

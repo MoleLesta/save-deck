@@ -622,6 +622,8 @@ namespace SaveDeck
             SaveBackups.ApplyRetention(BackupRoot, name, NormalizeBackupKeep(Config.BackupKeep));
             if (Config.CloudEnabled && CloudSync.IsSignedIn(Config))
                 CloudSync.EnqueueUpload(Config, info);
+            else if (Config.CloudEnabled && !string.IsNullOrEmpty(Config.CloudDrivePath))
+                CloudSync.EnqueueLocalMirror(Config, info);
             return info;
         }
 

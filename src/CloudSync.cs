@@ -173,6 +173,105 @@ namespace SaveDeck
             return uploaded;
         }
 
+        /// <summary>
+        /// Finds the local Google Drive for Desktop folder ("My Drive"), if that app is
+        /// installed and signed in. Mirroring into it needs no OAuth setup in this app:
+        /// Google's own client handles sign-in and syncing.
+        /// </summary>
+        public static string FindGoogleDriveFolder()
+        {
+            try
+            {
+                string fs = Path.Combine(AppPaths.LocalAppData, "Google", "DriveFS");
+                if (Directory.Exists(fs))
+                {
+                    foreach (string account in Directory.GetDirectories(fs))
+                    {
+                        string myDrive = Path.Combine(account, "My Drive");
+                        if (Directory.Exists(myDrive)) return myDrive;
+                    }
+                }
+                string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(profile))
+                {
+                    string a = Path.Combine(profile, "My Drive");
+                    if (Directory.Exists(a)) return a;
+                    string b = Path.Combine(profile, "Google Drive");
+                    if (Directory.Exists(b)) return b;
+                }
+                foreach (DriveInfo d in DriveInfo.GetDrives())
+                {
+                    try
+                    {
+                        if (d.IsReady && (d.VolumeLabel ?? "").IndexOf("Google Drive", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return d.RootDirectory.FullName;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>Copies one snapshot into the Drive folder mirror (Google's client uploads it from there).</summary>
+        public static int UploadSnapshotLocal(AppConfig cfg, BackupInfo info, Action<string> progress)
+        {
+            if (cfg == null || string.IsNullOrEmpty(cfg.CloudDrivePath))
+                throw new CloudException("No Google Drive folder is connected.");
+            if (info == null || string.IsNullOrEmpty(info.Dir) || !Directory.Exists(info.Dir))
+                throw new CloudException("The backup folder was not found.");
+
+            string destSnap = Path.Combine(cfg.CloudDrivePath, RootFolderName,
+                SaveBackups.SafeName(info.Profile), Path.GetFileName(info.Dir.TrimEnd('\\')));
+            if (File.Exists(Path.Combine(destSnap, SaveBackups.MetaName))) return 0;
+
+            int copied = 0;
+            string[] files = Directory.GetFiles(info.Dir, "*", SearchOption.AllDirectories);
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            foreach (string file in files)
+            {
+                string rel = file.Substring(info.Dir.Length).TrimStart('\\');
+                if (progress != null) progress(info.Profile + "  " + rel);
+                string dest = Path.Combine(destSnap, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                File.Copy(file, dest, true);
+                copied++;
+            }
+            return copied;
+        }
+
+        /// <summary>Copies every managed local snapshot into the Drive folder mirror.</summary>
+        public static int UploadAllLocal(AppConfig cfg, string backupRoot, Action<string> progress)
+        {
+            if (cfg == null || string.IsNullOrEmpty(cfg.CloudDrivePath))
+                throw new CloudException("No Google Drive folder is connected.");
+            int total = 0;
+            foreach (string profile in SaveBackups.Profiles(backupRoot))
+            {
+                foreach (BackupInfo info in SaveBackups.List(backupRoot, profile))
+                {
+                    if (progress != null) progress("Uploading " + profile + " backup from " + info.CreatedText + "...");
+                    total += UploadSnapshotLocal(cfg, info, progress);
+                }
+            }
+            return total;
+        }
+
+        /// <summary>Fire-and-forget folder mirror after a new local snapshot; failures go to cloud.log.</summary>
+        public static void EnqueueLocalMirror(AppConfig cfg, BackupInfo info)
+        {
+            if (cfg == null || !cfg.CloudEnabled || string.IsNullOrEmpty(cfg.CloudDrivePath) || info == null) return;
+            AppConfig snapshotCfg = cfg;
+            BackupInfo snapshotInfo = info;
+            if (Interlocked.Exchange(ref uploadQueued, 1) == 1) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { UploadSnapshotLocal(snapshotCfg, snapshotInfo, null); }
+                catch (Exception ex) { LogCloud(ex); }
+                finally { Interlocked.Exchange(ref uploadQueued, 0); }
+            });
+        }
+
         /// <summary>Uploads every managed local snapshot (skips files already identical in Drive).</summary>
         public static int UploadAll(AppConfig cfg, string backupRoot, Action<string> progress)
         {
