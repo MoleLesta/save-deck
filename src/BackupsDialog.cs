@@ -18,6 +18,46 @@ namespace SaveDeck
         private readonly Action afterChange;
         private string profileName;
 
+        /// <summary>Set when hosted as the Backups page-card inside the main window:
+        /// invoked instead of closing, so the main window switches back to Profiles.</summary>
+        public Action CloseRequested;
+
+        /// <summary>Owner for modal popups: the main window when embedded, this form standalone.</summary>
+        private IWin32Window UiOwner
+        {
+            get
+            {
+                Form host = FindForm();
+                return host != null ? (IWin32Window)host : this;
+            }
+        }
+
+        /// <summary>Embedded mode must never Close() (that would dispose the page);
+        /// standalone mode keeps the classic window close.</summary>
+        private void RequestClose()
+        {
+            if (CloseRequested != null) { CloseRequested(); return; }
+            if (!TopLevel) { Hide(); return; }
+            Close();
+        }
+
+        /// <summary>Points the card at a profile and rebuilds the tree for it.</summary>
+        public void ShowForProfile(string name)
+        {
+            if (!string.IsNullOrEmpty(name)) profileName = name;
+            cheapFingerprint = ""; // force the rebuild RefreshCloudUi would otherwise skip
+            RefreshCloudUi();
+            RefreshButtons();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            // The live refresh only matters while the Backups page is on screen;
+            // hidden pages (Profiles/Launch shown) must not churn fingerprints.
+            if (liveTimer != null) liveTimer.Enabled = Visible;
+        }
+
         private BackupTreeListView list;
         private Label subtitleLabel;
         private Label statusLabel;
@@ -48,6 +88,10 @@ namespace SaveDeck
         private volatile bool uploadAllBusy;
         private bool lastLiveGameRunning;
         private ToggleSwitch autoToggle;
+        private CardPanel listCardField;
+        private CardPanel detailCardField;
+        private ModernButton closeButtonField;
+        private ModernButton openButtonField;
         private ModernButton backupButton;
         private ModernButton restoreButton;
         private ModernButton deleteButton;
@@ -171,12 +215,11 @@ namespace SaveDeck
 
             CardPanel listCard = new CardPanel();
             listCard.SetBounds(24, 230, 470, 318);
-            listCard.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            listCardField = listCard;
             Controls.Add(listCard);
 
             list = new BackupTreeListView();
             list.SetBounds(32, 238, 454, 302);
-            list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             list.Columns.Add("", 430);
             list.Resize += delegate
             {
@@ -194,11 +237,13 @@ namespace SaveDeck
             restoreButton = MakeButton("Restore", ButtonKind.Success, Theme.Green, 182, 560, 120);
             deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 182, 560, 140);
             ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 330, 560, 118);
+            openButtonField = openButton;
             restoreButton.Text = "Restore this backup";
 
             CardPanel detailCard = new CardPanel();
             detailCard.SetBounds(514, 230, 306, 318);
             detailCard.Accent = Theme.Tint(Theme.Green, 190);
+            detailCardField = detailCard;
             Controls.Add(detailCard);
             detailCard.Controls.Add(restoreButton);
             restoreButton.SetBounds(16, 258, 274, 44);
@@ -234,12 +279,13 @@ namespace SaveDeck
             tips.SetToolTip(list, "Double-click a profile to expand or collapse its backups. Click a backup to see its details; double-click a backup to restore it.");
             ModernButton closeButton = MakeButton("Close", ButtonKind.Ghost, Theme.Muted,
                 ClientSize.Width - 24 - 100, 560, 100);
+            closeButtonField = closeButton;
 
             backupButton.Click += delegate { BackupNow(); };
             restoreButton.Click += delegate { RestoreSelected(); };
             deleteButton.Click += delegate { DeleteSelected(); };
             openButton.Click += delegate { OpenFolder(); };
-            closeButton.Click += delegate { Close(); };
+            closeButton.Click += delegate { RequestClose(); };
 
             statusLabel = new Label();
             statusLabel.Text = "Backups are made automatically. You can also press Back up now.";
@@ -264,8 +310,63 @@ namespace SaveDeck
 
             KeyDown += delegate(object sender, KeyEventArgs e)
             {
-                if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; Close(); }
+                if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; RequestClose(); }
             };
+
+            // The card layout was built for a fixed 860x648 window; when hosted in the
+            // main window the cards must stretch with the page. Standalone mode keeps
+            // the original fixed positions (the method is a no-op there).
+            SizeChanged += delegate { LayoutEmbedded(); };
+            LayoutEmbedded();
+        }
+
+        /// <summary>Re-flows the header controls, the profile switcher and the two
+        /// cards to the current client size, mirroring MainForm.LayoutShell. Only
+        /// runs when embedded (TopLevel=false); the standalone window is fixed-size.</summary>
+        private void LayoutEmbedded()
+        {
+            if (TopLevel) return;
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            if (w < 480 || h < 380) return;
+
+            // Cards + list stretch; the detail card keeps its 306 width on the right
+            // edge (original 860x648 geometry: listCard 24,230,470,318; detail 514,...).
+            if (detailCardField != null) detailCardField.SetBounds(w - 346, 230, 306, Math.Max(200, h - 330));
+            if (listCardField != null) listCardField.SetBounds(24, 230, Math.Max(240, w - 390), Math.Max(200, h - 330));
+            if (list != null) list.SetBounds(32, 238, Math.Max(224, w - 406), Math.Max(184, h - 346));
+            if (detailInfo != null && detailCardField != null)
+                detailInfo.SetBounds(16, 52, 274, Math.Max(120, detailCardField.Height - 116));
+
+            // Bottom action row rides at h-88 (was y=560 in the 648-tall window);
+            // status line at h-40 (was y=608).
+            int by = h - 88;
+            if (backupButton != null) backupButton.SetBounds(24, by, 150, 40);
+            if (deleteButton != null) deleteButton.SetBounds(182, by, 140, 40);
+            if (openButtonField != null) openButtonField.SetBounds(330, by, 118, 40);
+            if (closeButtonField != null) closeButtonField.SetBounds(w - 124, by, 100, 40);
+            if (statusLabel != null) statusLabel.SetBounds(24, h - 40, w - 48, 18);
+
+            // Header row pinned explicitly: MakeButton anchors Left|Bottom, which
+            // would drift the cloud buttons downward on a taller page.
+            if (subtitleLabel != null) subtitleLabel.SetBounds(24, 52, w - 48, 20);
+            if (cloudSignButton != null)
+            {
+                cloudSignButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+                cloudSignButton.SetBounds(364, 124, 52, 40);
+            }
+            if (cloudUploadButton != null)
+            {
+                cloudUploadButton.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+                cloudUploadButton.SetBounds(424, 124, 196, 40);
+            }
+            if (cloudStatusPill != null) cloudStatusPill.SetBounds(24, 160, w - 48, 26);
+
+            // Header items that hug the right edge or span the width follow the page.
+            if (pathLabel != null) pathLabel.SetBounds(24, 100, w - 48, 18);
+            if (countLabel != null) countLabel.SetBounds(w - 234, 132, 210, 20);
+            if (externalStatusPill != null) externalStatusPill.SetBounds(150, 194, Math.Max(160, w - 398), 26);
+            if (externalButton != null) externalButton.SetBounds(w - 240, 186, 216, 40);
         }
 
         private ModernButton MakeButton(string text, ButtonKind kind, Color accent, int x, int y, int w)
@@ -775,7 +876,7 @@ namespace SaveDeck
             if (operationBusy) return;
             if (ProcessUtil.GameIsRunning())
             {
-                MessageBox.Show(this, "Close the game before syncing backups to an external drive.",
+                MessageBox.Show(UiOwner, "Close the game before syncing backups to an external drive.",
                     "Save backups", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -787,7 +888,7 @@ namespace SaveDeck
                 if (best == null)
                 {
                     ExternalDriveInfo first = CloudSync.FirstExternalDrive(manager.BackupRoot);
-                    MessageBox.Show(this,
+                    MessageBox.Show(UiOwner,
                         first == null
                             ? "No external drive was detected.\n\nPlug in a USB drive or external disk, " +
                               "then try again. SaveDeck offers drives other than the system drive that " +
@@ -803,7 +904,7 @@ namespace SaveDeck
                 string driveLabel = best.Root.TrimEnd('\\');
                 if (!string.IsNullOrEmpty(best.Label)) driveLabel = best.Label + " (" + driveLabel + ")";
                 int count = CloudSync.CountLocalSnapshots(manager.BackupRoot);
-                if (MessageBox.Show(this,
+                if (MessageBox.Show(UiOwner,
                         "Create a backup folder on the external drive and copy your local backups there?\n\n" +
                         "Drive: " + driveLabel + "\n" +
                         "Free space: " + FileUtil.FormatBytes(best.FreeBytes) + "\n" +
@@ -830,7 +931,7 @@ namespace SaveDeck
             }
             else if (!CloudSync.ExternalMirrorConnected(config, manager.BackupRoot))
             {
-                MessageBox.Show(this,
+                MessageBox.Show(UiOwner,
                     "The external drive is not connected.\n\nPlug it in (" + config.ExternalMirrorPath +
                     ") and press Sync now again. New backups sync automatically once it appears.",
                     "Save backups", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -840,7 +941,7 @@ namespace SaveDeck
             SetStatus("Syncing backups to the external drive...", Theme.Cyan);
             Exception error;
             operationBusy = true;
-            ExternalSyncResult result = ProgressDialog.Run<ExternalSyncResult>(this, "Syncing external drive",
+            ExternalSyncResult result = ProgressDialog.Run<ExternalSyncResult>(UiOwner, "Syncing external drive",
                 delegate(Action<string> report)
                 {
                     return CloudSync.SyncExternalMirror(config, manager.BackupRoot, report);
@@ -866,7 +967,7 @@ namespace SaveDeck
         {
             if (ProcessUtil.GameIsRunning())
             {
-                MessageBox.Show(this, "Close the game before changing cloud sign-in.", "Save backups",
+                MessageBox.Show(UiOwner, "Close the game before changing cloud sign-in.", "Save backups",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -907,7 +1008,7 @@ namespace SaveDeck
             {
                 SetStatus("Waiting for Google sign-in in your browser...", Theme.Cyan);
                 Exception oauthError;
-                string email = ProgressDialog.Run<string>(this, "Signing in to Google Drive",
+                string email = ProgressDialog.Run<string>(UiOwner, "Signing in to Google Drive",
                     delegate(Action<string> report) { return CloudSync.SignIn(config, report); }, out oauthError);
                 if (oauthError != null)
                 {
@@ -1702,13 +1803,13 @@ namespace SaveDeck
         {
             if (ProcessUtil.GameIsRunning())
             {
-                MessageBox.Show(this, "Close the game before backing up its saves.", "Save backups",
+                MessageBox.Show(UiOwner, "Close the game before backing up its saves.", "Save backups",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if (string.IsNullOrEmpty(profileName) || !manager.HasProfile(profileName))
             {
-                MessageBox.Show(this, "That profile no longer exists. Restore a snapshot to recreate it, " +
+                MessageBox.Show(UiOwner, "That profile no longer exists. Restore a snapshot to recreate it, " +
                     "or switch to a profile that still exists.", "Save backups",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
@@ -1716,7 +1817,7 @@ namespace SaveDeck
 
             SetStatus("Backing up \"" + profileName + "\"...", Theme.Cyan);
             Exception error;
-            BackupInfo info = ProgressDialog.Run<BackupInfo>(this, "Backing up saves",
+            BackupInfo info = ProgressDialog.Run<BackupInfo>(UiOwner, "Backing up saves",
                 delegate(Action<string> report)
                 {
                     return manager.BackupProfile(profileName, "manual", report);
@@ -1742,7 +1843,7 @@ namespace SaveDeck
             if (backup == null) return;
             if (ProcessUtil.GameIsRunning())
             {
-                MessageBox.Show(this, "Close the game before restoring a backup.", "Save backups",
+                MessageBox.Show(UiOwner, "Close the game before restoring a backup.", "Save backups",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -1757,7 +1858,7 @@ namespace SaveDeck
             int choice; // 1 = local, 2 = cloud
             if (hasCloud)
             {
-                choice = RestoreSourceDialog.Show(this, profileName, backup, hasLocal, true, exists);
+                choice = RestoreSourceDialog.Show(UiOwner, profileName, backup, hasLocal, true, exists);
                 if (choice == 0) return;
             }
             else
@@ -1767,7 +1868,7 @@ namespace SaveDeck
                     (exists
                         ? "\n\nThe current saves are copied to a new safety snapshot first, then replaced by this backup. Your current settings.ini is not changed."
                         : "\n\nThis profile no longer exists. It will be recreated from the snapshot, including its preserved settings.ini.");
-                if (MessageBox.Show(this, text, "Restore save backup",
+                if (MessageBox.Show(UiOwner, text, "Restore save backup",
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                         MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                 choice = 1;
@@ -1778,7 +1879,7 @@ namespace SaveDeck
                 ? "Restoring \"" + profileName + "\" from Google Drive..."
                 : "Restoring \"" + profileName + "\"...", Theme.Cyan);
             Exception error;
-            RestoreResult result = ProgressDialog.Run<RestoreResult>(this,
+            RestoreResult result = ProgressDialog.Run<RestoreResult>(UiOwner,
                 fromCloud ? "Restoring from Google Drive" : "Restoring save backup",
                 delegate(Action<string> report)
                 {
@@ -1802,7 +1903,7 @@ namespace SaveDeck
                 (titleBack ? " (taken under title " + result.FromTitleId + ", restored into the current title)." : "."),
                 Theme.Green);
             if (afterChange != null) afterChange();
-            MessageBox.Show(this,
+            MessageBox.Show(UiOwner,
                 "Restored \"" + profileName + "\" from " + backup.CreatedText + ".\n\n" +
                 FileUtil.FormatBytes(result == null ? 0 : result.Bytes) + " copied. " +
                 (fromCloud ? "It was downloaded from Google Drive first. " : "") +
@@ -1928,7 +2029,7 @@ namespace SaveDeck
             if (row == null) return;
             if (ProcessUtil.GameIsRunning())
             {
-                MessageBox.Show(this, "Close the game before deleting a backup.", "Save backups",
+                MessageBox.Show(UiOwner, "Close the game before deleting a backup.", "Save backups",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -1975,14 +2076,14 @@ namespace SaveDeck
                        "\r\n\r\nThis cannot be undone.";
             }
 
-            if (!DeleteConfirmDialog.Show(this, body)) return;
+            if (!DeleteConfirmDialog.Show(UiOwner, body)) return;
 
             SetStatus(profileScope
                 ? "Deleting all backups of \"" + st.Name + "\"..."
                 : "Deleting backup...", Theme.Cyan);
             Exception error;
             operationBusy = true;
-            int removed = ProgressDialog.Run<int>(this, "Deleting backups",
+            int removed = ProgressDialog.Run<int>(UiOwner, "Deleting backups",
                 delegate(Action<string> report)
                 {
                     if (profileScope)
@@ -2185,7 +2286,7 @@ namespace SaveDeck
         private void ShowError(string title, Exception ex)
         {
             string message = ex == null ? "Unknown error." : ex.Message;
-            MessageBox.Show(this, message, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(UiOwner, message, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         protected override void OnHandleCreated(EventArgs e)

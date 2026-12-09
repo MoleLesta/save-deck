@@ -525,7 +525,7 @@ namespace SaveDeck
         private void OpenBackups(object sender, EventArgs e)
         {
             // Open backups for what the user just selected, not whatever happens to
-            // be active - the dialog's subtitle names the profile either way.
+            // be active - the card's subtitle names the profile either way.
             string name = null;
             ProfileInfo selected = SelectedProfile();
             if (selected != null) name = selected.Name;
@@ -543,16 +543,9 @@ namespace SaveDeck
                 return;
             }
 
-            using (BackupsDialog dialog = new BackupsDialog(this, manager, config, name, delegate
-            {
-                RefreshProfiles(name);
-                RefreshLiveState();
-            }))
-            {
-                dialog.ShowDialog(this);
-            }
-            RefreshProfiles(name);
-            RefreshLiveState();
+            // Backups is a main-window page-card now (same as Profiles and Launch),
+            // not a pop-up window: switch the card and aim it at the profile.
+            ShowBackupsPage(name);
         }
 
         /// <summary>

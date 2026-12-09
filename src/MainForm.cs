@@ -54,6 +54,8 @@ namespace SaveDeck
         private Panel sidebar;
         private Panel profilesPage;
         private Panel launchPage;
+        private Panel backupsPage;
+        private BackupsDialog backupsView;
         private CardPanel activeBanner;
         private Panel activeDivider;
         private ModernButton profilesNavButton;
@@ -164,6 +166,11 @@ namespace SaveDeck
             launchPage.BackColor = Color.Transparent;
             launchPage.Visible = false;
             Controls.Add(launchPage);
+
+            backupsPage = new Panel();
+            backupsPage.BackColor = Color.Transparent;
+            backupsPage.Visible = false;
+            Controls.Add(backupsPage);
 
             activeBanner = new CardPanel();
             activeBanner.Accent = Theme.Tint(Theme.Green, 190);
@@ -425,7 +432,7 @@ namespace SaveDeck
             profilesNavButton = MakeSideButton("Profiles", "\uE77B", 16);
             profilesNavButton.Kind = ButtonKind.Primary;
             backupsButton = MakeSideButton("Backups", "\uE81C", 96);
-            backupsButton.Kind = ButtonKind.Primary;
+            backupsButton.Kind = ButtonKind.Ghost; // filled only while the Backups page is showing
             backupsButton.Accent = Theme.Green;
             launchNavButton = MakeSideButton("Launch", "\uE768", 176);
             launchNavButton.Kind = ButtonKind.Ghost;
@@ -704,15 +711,56 @@ namespace SaveDeck
             Controls.Add(statusBar);
         }
 
+        private const int PageProfiles = 0;
+        private const int PageLaunch = 1;
+        private const int PageBackups = 2;
+
         private void ShowPage(bool launch)
         {
+            ShowPageKind(launch ? PageLaunch : PageProfiles);
+        }
+
+        /// <summary>One card at a time (Profiles / Backups / Launch), nav buttons act
+        /// like ordinary page switches: the current page's button is filled.</summary>
+        private void ShowPageKind(int kind)
+        {
             if (profilesPage == null || launchPage == null) return;
-            profilesPage.Visible = !launch;
-            launchPage.Visible = launch;
+            profilesPage.Visible = kind == PageProfiles;
+            launchPage.Visible = kind == PageLaunch;
+            if (backupsPage != null) backupsPage.Visible = kind == PageBackups;
             if (profilesNavButton != null)
-                profilesNavButton.Kind = launch ? ButtonKind.Ghost : ButtonKind.Primary;
+                profilesNavButton.Kind = kind == PageProfiles ? ButtonKind.Primary : ButtonKind.Ghost;
             if (launchNavButton != null)
-                launchNavButton.Kind = launch ? ButtonKind.Primary : ButtonKind.Ghost;
+                launchNavButton.Kind = kind == PageLaunch ? ButtonKind.Primary : ButtonKind.Ghost;
+            if (backupsButton != null)
+                backupsButton.Kind = kind == PageBackups ? ButtonKind.Primary : ButtonKind.Ghost;
+        }
+
+        /// <summary>Creates the Backups card content once (embedded, borderless) and
+        /// reuses it for every visit, so its lists, cloud state and timers persist
+        /// exactly like the Profiles and Launch pages do.</summary>
+        private void EnsureBackupsView(string name)
+        {
+            if (backupsView != null) return;
+            backupsView = new BackupsDialog(this, manager, config, name, delegate
+            {
+                RefreshProfiles(null);
+                RefreshLiveState();
+            });
+            backupsView.TopLevel = false;
+            backupsView.FormBorderStyle = FormBorderStyle.None;
+            backupsView.Dock = DockStyle.Fill;
+            backupsView.CloseRequested = delegate { ShowPageKind(PageProfiles); };
+            backupsPage.Controls.Add(backupsView);
+            backupsView.Show();
+        }
+
+        /// <summary>Switches the main card to Backups, aimed at the given profile.</summary>
+        private void ShowBackupsPage(string name)
+        {
+            EnsureBackupsView(name);
+            ShowPageKind(PageBackups);
+            backupsView.ShowForProfile(name);
         }
 
         private void LayoutShell()
@@ -728,6 +776,7 @@ namespace SaveDeck
             if (sidebar != null) sidebar.SetBounds(0, bodyTop, 124, pageH);
             if (profilesPage != null) profilesPage.SetBounds(132, bodyTop, pageW, pageH);
             if (launchPage != null) launchPage.SetBounds(132, bodyTop, pageW, pageH);
+            if (backupsPage != null) backupsPage.SetBounds(132, bodyTop, pageW, pageH);
 
             bool compact = pageH < 620;
             int bannerH = compact ? 164 : 206;

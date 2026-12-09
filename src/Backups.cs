@@ -125,11 +125,22 @@ namespace SaveDeck
         public const string MetaName = "backup.ini";
         /// <summary>Per-file SHA-256 manifest written inside every format-2 snapshot.</summary>
         public const string ManifestName = "manifest.sha256";
-        /// <summary>Current snapshot format: versioned metadata + SHA-256 manifest.
-        /// Format 1 (legacy) is still readable and restorable; new backups write format 2,
-        /// and an unchanged legacy snapshot is refreshed to format 2 by the next backup
-        /// so long-stored snapshots gain integrity protection instead of staying fragile.</summary>
-        public const int CurrentFormat = 2;
+        /// <summary>Current snapshot format: versioned metadata + SHA-256 manifest over a
+        /// COMPLETE copy of the profile title folder (every entry except the volatile
+        /// "temp" cache). Format 1 (legacy, saves/storage/settings only) and format 2
+        /// (partial-entry capture) remain readable and restorable; an unchanged older
+        /// snapshot is refreshed to the current format by the next backup, so stored
+        /// snapshots continuously upgrade instead of staying in an older, thinner shape.</summary>
+        public const int CurrentFormat = 3;
+
+        /// <summary>Top-level title-folder entries that are volatile cache, never part of a
+        /// snapshot. "temp" holds regenerable data (e.g. telemetrycache.dat): backing it
+        /// up would chase a constantly-changing file and restore would resurrect stale
+        /// cache. Everything else in the title folder is captured exactly.</summary>
+        public static bool IsVolatileEntry(string name)
+        {
+            return string.Equals(name, "temp", StringComparison.OrdinalIgnoreCase);
+        }
         /// <summary>The one rolling snapshot per profile, updated in place by every backup.
         /// Having a single snapshot keeps storage (local and cloud) from piling up.</summary>
         public const string LatestName = "latest";
@@ -294,20 +305,32 @@ namespace SaveDeck
             long newest = 0;
             int files = 0;
             HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            FingerprintDir(Path.Combine(titleDir, "saves"), visited, ref files, ref bytes, ref newest);
-            FingerprintDir(Path.Combine(titleDir, "storage"), visited, ref files, ref bytes, ref newest);
-            // Whole-profile fingerprint: a settings-only change must also trigger a snapshot,
-            // otherwise a "before delete/switch" snapshot can miss the latest settings.ini.
+            // Whole title-folder fingerprint: saves + storage + settings.ini AND every
+            // other captured entry, so a change anywhere in the snapshot's scope
+            // triggers a refresh (a settings-only change must not be missed either).
+            // The volatile temp cache is excluded, matching what snapshots capture.
             try
             {
-                string ini = Path.Combine(titleDir, "settings.ini");
-                if (File.Exists(ini))
+                foreach (string entry in Directory.GetFileSystemEntries(titleDir))
                 {
-                    FileInfo fi = new FileInfo(ini);
-                    files++;
-                    bytes += fi.Length;
-                    long t = fi.LastWriteTimeUtc.Ticks;
-                    if (t > newest) newest = t;
+                    string entryName = Path.GetFileName(entry);
+                    if (IsVolatileEntry(entryName)) continue;
+                    if (Directory.Exists(entry))
+                    {
+                        FingerprintDir(entry, visited, ref files, ref bytes, ref newest);
+                    }
+                    else if (File.Exists(entry))
+                    {
+                        try
+                        {
+                            FileInfo fi = new FileInfo(entry);
+                            files++;
+                            bytes += fi.Length;
+                            long t = fi.LastWriteTimeUtc.Ticks;
+                            if (t > newest) newest = t;
+                        }
+                        catch { }
+                    }
                 }
             }
             catch { }
@@ -418,28 +441,41 @@ namespace SaveDeck
             try
             {
                 Directory.CreateDirectory(partial);
-                if (hasSaves) bytes += FileUtil.CopyTree(saves, Path.Combine(partial, "saves"), progress, "saves");
-                if (hasStorage) bytes += FileUtil.CopyTree(storage, Path.Combine(partial, "storage"), progress, "storage");
+                // Complete title-folder capture: every top-level entry (saves, storage,
+                // settings.ini and anything else the current runner build keeps there)
+                // is copied exactly, except the volatile temp cache. A snapshot therefore
+                // never depends on a pre-existing profile folder for the missing half of
+                // its structure, and stays complete when a future runner adds entries.
+                foreach (string entry in Directory.GetFileSystemEntries(titleDir))
+                {
+                    string entryName = Path.GetFileName(entry);
+                    if (IsVolatileEntry(entryName)) continue;
+                    if (Directory.Exists(entry))
+                    {
+                        if (FileUtil.IsBrokenLink(entry)) continue;
+                        bytes += FileUtil.CopyTree(entry, Path.Combine(partial, entryName), progress, entryName);
+                    }
+                    else if (File.Exists(entry))
+                    {
+                        string dest = Path.Combine(partial, entryName);
+                        File.Copy(entry, dest, true);
+                        try { bytes += new FileInfo(entry).Length; } catch { }
+                    }
+                }
 
                 if (hasSaves && FileUtil.ContainsFile(saves) && !FileUtil.ContainsFile(Path.Combine(partial, "saves")))
                     throw new IOException("The backup of the saves folder is empty. The snapshot was discarded.");
 
-                // Whole-profile treatment: also preserve the profile's settings.ini in the
-                // snapshot. Restore only applies it when the target profile has no settings
-                // of its own (for example a recreated deleted profile); the shared live
+                // Completeness proof: the copy's file inventory must match the source
+                // exactly (same relative paths, same sizes; volatile temp excluded on
+                // both sides). A half-copied snapshot is discarded here, never swapped in.
+                VerifyCompleteCopy(titleDir, partial);
+
+                // The preserved settings.ini rides along as a regular captured file.
+                // Restore only applies it when the target profile has no settings of
+                // its own (for example a recreated deleted profile); the shared live
                 // settings of an existing profile are never overwritten by a restore.
-                string srcSettings = Path.Combine(titleDir, "settings.ini");
-                bool hasSettings = false;
-                if (File.Exists(srcSettings))
-                {
-                    try
-                    {
-                        File.Copy(srcSettings, Path.Combine(partial, "settings.ini"), true);
-                        hasSettings = true;
-                        try { bytes += new FileInfo(srcSettings).Length; } catch { }
-                    }
-                    catch { hasSettings = false; }
-                }
+                bool hasSettings = File.Exists(Path.Combine(partial, "settings.ini"));
 
                 BackupInfo info = new BackupInfo();
                 info.Profile = profile;
@@ -617,6 +653,81 @@ namespace SaveDeck
             catch { }
         }
 
+        /// <summary>Relative-path -> size inventory of every regular file under a root.
+        /// Top-level volatile entries are skipped when <paramref name="skipVolatileTop"/>
+        /// is set (source side); the snapshot's own backup.ini/manifest are skipped at
+        /// the root (copy side). Junction loops are cut with a visited set.</summary>
+        private static Dictionary<string, long> Inventory(string rootDir, bool skipVolatileTop)
+        {
+            Dictionary<string, long> map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(rootDir) || !Directory.Exists(rootDir)) return map;
+            HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectInventory(rootDir, rootDir, map, visited, skipVolatileTop);
+            return map;
+        }
+
+        private static void CollectInventory(string rootDir, string current,
+            Dictionary<string, long> map, HashSet<string> visited, bool skipVolatileTop)
+        {
+            string canon;
+            try { canon = Path.GetFullPath(current).TrimEnd('\\'); } catch { return; }
+            if (!visited.Add(canon)) return;
+            bool isRoot = string.Equals(canon, Path.GetFullPath(rootDir).TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase);
+
+            try
+            {
+                foreach (string file in Directory.GetFiles(current))
+                {
+                    string rel = file.Substring(rootDir.Length).TrimStart('\\');
+                    if (isRoot && (string.Equals(rel, MetaName, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(rel, ManifestName, StringComparison.OrdinalIgnoreCase))) continue;
+                    try { map[rel] = new FileInfo(file).Length; } catch { }
+                }
+            }
+            catch { }
+
+            try
+            {
+                foreach (string child in Directory.GetDirectories(current))
+                {
+                    string childName = Path.GetFileName(child);
+                    if (isRoot && skipVolatileTop && IsVolatileEntry(childName)) continue;
+                    if (FileUtil.IsBrokenLink(child)) continue;
+                    CollectInventory(rootDir, child, map, visited, skipVolatileTop);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Proves a freshly built partial snapshot is an exact copy of the profile title
+        /// folder (volatile temp excluded): identical relative paths and sizes. Throws
+        /// on the first discrepancy so a partial copy can never become a snapshot —
+        /// the previous rolling backup stays in place untouched.
+        /// </summary>
+        private static void VerifyCompleteCopy(string titleDir, string partialDir)
+        {
+            Dictionary<string, long> expected = Inventory(titleDir, true);
+            Dictionary<string, long> actual = Inventory(partialDir, false);
+            foreach (KeyValuePair<string, long> e in expected)
+            {
+                long size;
+                if (!actual.TryGetValue(e.Key, out size))
+                    throw new IOException("The backup copy is missing a file from the profile folder (" +
+                        e.Key + "). The snapshot was discarded and the previous backup kept.");
+                if (size != e.Value)
+                    throw new IOException("The backup copy of a profile file has the wrong size (" +
+                        e.Key + "). The snapshot was discarded and the previous backup kept.");
+            }
+            foreach (string rel in actual.Keys)
+            {
+                if (!expected.ContainsKey(rel))
+                    throw new IOException("The backup copy contains a file that is not in the profile folder (" +
+                        rel + "). The snapshot was discarded and the previous backup kept.");
+            }
+        }
+
         private static void WriteMeta(string dir, BackupInfo info)
         {
             StringBuilder sb = new StringBuilder();
@@ -643,18 +754,16 @@ namespace SaveDeck
         // good saves. Legacy format-1 snapshots have no manifest and verify as-is;
         // the structural checks in Restore still apply to them.
 
+        /// <summary>Every data file in a snapshot: all captured entries, i.e. everything
+        /// except the snapshot's own backup.ini metadata and manifest. Legacy snapshots
+        /// contain the same set minus any newer title entries, so their (absent)
+        /// manifests and any format-2 manifests keep verifying exactly.</summary>
         private static List<string> SnapshotDataFiles(string dir)
         {
             List<string> files = new List<string>();
-            foreach (string sub in new string[] { "saves", "storage" })
-            {
-                string root = Path.Combine(dir, sub);
-                if (!Directory.Exists(root)) continue;
-                foreach (string f in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
-                    files.Add(f);
-            }
-            string settings = Path.Combine(dir, "settings.ini");
-            if (File.Exists(settings)) files.Add(settings);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return files;
+            foreach (string rel in Inventory(dir, false).Keys)
+                files.Add(Path.Combine(dir, rel));
             files.Sort(StringComparer.OrdinalIgnoreCase);
             return files;
         }
@@ -1214,6 +1323,35 @@ namespace SaveDeck
                     "linked folder. Delete the profile and import the folder again (an import " +
                     "always makes a private copy), then restore.");
 
+            // Complete-capture entries beyond saves/storage: any other folder the
+            // snapshot holds is restored the same swapped/rolled-back way, and any
+            // other file (settings.ini handled separately below) replaces in kind.
+            List<string> extraDirs = new List<string>();
+            List<string> extraFiles = new List<string>();
+            foreach (string d in Directory.GetDirectories(info.Dir))
+            {
+                string n = Path.GetFileName(d);
+                if (string.Equals(n, "saves", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(n, "storage", StringComparison.OrdinalIgnoreCase)) continue;
+                extraDirs.Add(n);
+            }
+            foreach (string f in Directory.GetFiles(info.Dir))
+            {
+                string n = Path.GetFileName(f);
+                if (string.Equals(n, MetaName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(n, ManifestName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(n, "settings.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                extraFiles.Add(n);
+            }
+            foreach (string n in extraDirs)
+            {
+                if (Junction.IsJunction(Path.Combine(targetTitleDir, n)))
+                    throw new InvalidOperationException(
+                        "This profile's \"" + n + "\" folder is a link, so restoring into it would change the " +
+                        "linked folder. Delete the profile and import the folder again (an import " +
+                        "always makes a private copy), then restore.");
+            }
+
             bool origSaves = Directory.Exists(saves);
             bool origStorage = Directory.Exists(storage);
             // Whole-profile treatment: a preserved settings.ini is applied only when the
@@ -1237,11 +1375,42 @@ namespace SaveDeck
                     (Directory.Exists(storageOld) ? storageOld + "\n" : "") +
                     "\nRename the .__old folder back to \"saves\"/\"storage\" (or delete it yourself " +
                     "once you no longer need it), then try the restore again.");
+            foreach (string n in extraDirs)
+            {
+                string oldPath = Path.Combine(targetTitleDir, n + ".__old");
+                if (Directory.Exists(oldPath))
+                    throw new InvalidOperationException(
+                        "A previous restore did not finish. Your previous \"" + n + "\" folder is preserved in:\n" +
+                        oldPath + "\nRename it back to \"" + n + "\" (or delete it yourself once you no " +
+                        "longer need it), then try the restore again.");
+            }
+            foreach (string n in extraFiles)
+            {
+                string oldPath = Path.Combine(targetTitleDir, n + ".__old");
+                if (File.Exists(oldPath))
+                    throw new InvalidOperationException(
+                        "A previous restore did not finish. Your previous file is preserved in:\n" +
+                        oldPath + "\nRename it back to \"" + n + "\" (or delete it yourself once you no " +
+                        "longer need it), then try the restore again.");
+            }
+
+            Dictionary<string, bool> extraDirOrig = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, bool> extraFileOrig = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            foreach (string n in extraDirs)
+                extraDirOrig[n] = Directory.Exists(Path.Combine(targetTitleDir, n));
+            foreach (string n in extraFiles)
+                extraFileOrig[n] = File.Exists(Path.Combine(targetTitleDir, n));
 
             FileUtil.DeleteTreeSafe(savesNew);
             FileUtil.DeleteTreeSafe(storageNew);
             FileUtil.DeleteTreeSafe(savesOld);
             FileUtil.DeleteTreeSafe(storageOld);
+            foreach (string n in extraDirs)
+                FileUtil.DeleteTreeSafe(Path.Combine(targetTitleDir, n + ".__restore"));
+            foreach (string n in extraFiles)
+            {
+                try { File.Delete(Path.Combine(targetTitleDir, n + ".__restore")); } catch { }
+            }
 
             long bytes = 0;
             try
@@ -1259,14 +1428,54 @@ namespace SaveDeck
                 if (hasSaves && !FileUtil.ContainsFile(savesNew))
                     throw new IOException("The prepared saves copy is empty. Nothing was replaced.");
 
+                foreach (string n in extraDirs)
+                {
+                    if (progress != null) progress("Preparing the " + n + " copy...");
+                    bytes += FileUtil.CopyTree(Path.Combine(info.Dir, n),
+                        Path.Combine(targetTitleDir, n + ".__restore"), progress, n);
+                    string prepared = Path.Combine(targetTitleDir, n + ".__restore");
+                    if (FileUtil.ContainsFile(Path.Combine(info.Dir, n)) && !FileUtil.ContainsFile(prepared))
+                        throw new IOException("The prepared " + n + " copy is empty. Nothing was replaced.");
+                }
+                foreach (string n in extraFiles)
+                {
+                    string src = Path.Combine(info.Dir, n);
+                    File.Copy(src, Path.Combine(targetTitleDir, n + ".__restore"), true);
+                    try { bytes += new FileInfo(src).Length; } catch { }
+                }
+
                 if (hasSaves && origSaves) Directory.Move(saves, savesOld);
                 if (hasStorage && origStorage) Directory.Move(storage, storageOld);
+                foreach (string n in extraDirs)
+                {
+                    string dest = Path.Combine(targetTitleDir, n);
+                    if (extraDirOrig[n]) Directory.Move(dest, dest + ".__old");
+                }
+                foreach (string n in extraFiles)
+                {
+                    string dest = Path.Combine(targetTitleDir, n);
+                    if (extraFileOrig[n]) File.Move(dest, dest + ".__old");
+                }
 
                 if (hasSaves) Directory.Move(savesNew, saves);
                 if (hasStorage) Directory.Move(storageNew, storage);
+                foreach (string n in extraDirs)
+                    Directory.Move(Path.Combine(targetTitleDir, n + ".__restore"),
+                        Path.Combine(targetTitleDir, n));
+                foreach (string n in extraFiles)
+                    File.Move(Path.Combine(targetTitleDir, n + ".__restore"),
+                        Path.Combine(targetTitleDir, n));
 
                 try { if (hasSaves && origSaves) FileUtil.DeleteTreeSafe(savesOld); } catch { }
                 try { if (hasStorage && origStorage) FileUtil.DeleteTreeSafe(storageOld); } catch { }
+                foreach (string n in extraDirs)
+                {
+                    try { FileUtil.DeleteTreeSafe(Path.Combine(targetTitleDir, n + ".__old")); } catch { }
+                }
+                foreach (string n in extraFiles)
+                {
+                    try { File.Delete(Path.Combine(targetTitleDir, n + ".__old")); } catch { }
+                }
 
                 bool settingsRestored = false;
                 if (!origSettings && File.Exists(snapSettings))
@@ -1279,9 +1488,15 @@ namespace SaveDeck
                     catch { }
                 }
 
+                int restoredFiles = CountFiles(saves) + CountFiles(storage);
+                foreach (string n in extraDirs)
+                    restoredFiles += CountFiles(Path.Combine(targetTitleDir, n));
+                foreach (string n in extraFiles)
+                    if (File.Exists(Path.Combine(targetTitleDir, n))) restoredFiles++;
+
                 RestoreResult result = new RestoreResult();
                 result.Bytes = bytes;
-                result.Files = CountFiles(saves) + CountFiles(storage);
+                result.Files = restoredFiles;
                 result.BackupPath = info.Dir;
                 result.SettingsRestored = settingsRestored;
                 return result;
@@ -1321,10 +1536,53 @@ namespace SaveDeck
                             FileUtil.DeleteTreeSafe(storage);
                         }
                     }
+
+                    foreach (string n in extraDirs)
+                    {
+                        string dest = Path.Combine(targetTitleDir, n);
+                        string oldPath = dest + ".__old";
+                        if (extraDirOrig[n])
+                        {
+                            if (Directory.Exists(oldPath))
+                            {
+                                if (Directory.Exists(dest)) FileUtil.DeleteTreeSafe(dest);
+                                Directory.Move(oldPath, dest);
+                            }
+                        }
+                        else if (Directory.Exists(dest))
+                        {
+                            FileUtil.DeleteTreeSafe(dest);
+                        }
+                    }
+                    foreach (string n in extraFiles)
+                    {
+                        string dest = Path.Combine(targetTitleDir, n);
+                        string oldPath = dest + ".__old";
+                        if (extraFileOrig[n])
+                        {
+                            if (File.Exists(oldPath))
+                            {
+                                if (File.Exists(dest)) File.Delete(dest);
+                                File.Move(oldPath, dest);
+                            }
+                        }
+                        else if (File.Exists(dest))
+                        {
+                            File.Delete(dest);
+                        }
+                    }
                 }
                 catch { }
                 try { FileUtil.DeleteTreeSafe(savesNew); } catch { }
                 try { FileUtil.DeleteTreeSafe(storageNew); } catch { }
+                foreach (string n in extraDirs)
+                {
+                    try { FileUtil.DeleteTreeSafe(Path.Combine(targetTitleDir, n + ".__restore")); } catch { }
+                }
+                foreach (string n in extraFiles)
+                {
+                    try { File.Delete(Path.Combine(targetTitleDir, n + ".__restore")); } catch { }
+                }
                 throw;
             }
         }

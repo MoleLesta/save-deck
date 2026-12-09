@@ -647,7 +647,7 @@ namespace SaveDeck
             BackupInfo firstBackup = m.BackupProfile("Alpha", "manual", null);
             Check(firstBackup != null && Directory.Exists(firstBackup.Dir),
                 "manual backup created");
-            Check(firstBackup.Files == 3 && firstBackup.Bytes > 0 && firstBackup.HasSettings,
+            Check(firstBackup.Files >= 3 && firstBackup.Bytes > 0 && firstBackup.HasSettings,
                 "whole-profile backup copied saves, storage and preserved settings.ini");
             Check(File.ReadAllText(Path.Combine(firstBackup.Dir, "settings.ini")) == "shared-settings-v2",
                 "backup preserved the profile settings content");
@@ -1251,6 +1251,32 @@ namespace SaveDeck
             m.SnapshotAllProfiles("before runner update", null);
             Check(SaveBackups.Latest(cfg.BackupDir, "Alpha").Created == preCreated,
                 "pre-update snapshot leaves an up-to-date snapshot untouched");
+
+            // --- Complete capture: the whole title folder, not just saves/storage ---
+            Write(Path.Combine(profiles, "Alpha", id, "extras", "notes.txt"), "parity-data");
+            Write(Path.Combine(profiles, "Alpha", id, "extras", "deep", "nested.dat"), "nested-bytes");
+            Write(Path.Combine(profiles, "Alpha", id, "temp", "telemetrycache.dat"), "volatile-cache");
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "complete-capture-saves");
+            BackupInfo completePoint = m.BackupProfile("Alpha", "manual", null);
+            Check(File.ReadAllText(Path.Combine(completePoint.Dir, "extras", "notes.txt")) == "parity-data" &&
+                  File.ReadAllText(Path.Combine(completePoint.Dir, "extras", "deep", "nested.dat")) == "nested-bytes" &&
+                  !Directory.Exists(Path.Combine(completePoint.Dir, "temp")),
+                "snapshot captures every non-volatile title entry exactly (extras included, temp excluded)");
+            string completeError;
+            Check(SaveBackups.VerifyIntegrity(completePoint.Dir, out completeError) &&
+                  completePoint.FormatVersion == SaveBackups.CurrentFormat,
+                "integrity manifest covers every captured entry, not just saves/storage");
+            // Damage the live profile's extras and the volatile cache, then restore.
+            File.Delete(Path.Combine(profiles, "Alpha", id, "extras", "notes.txt"));
+            Write(Path.Combine(profiles, "Alpha", id, "extras", "deep", "nested.dat"), "damaged");
+            Write(Path.Combine(profiles, "Alpha", id, "temp", "telemetrycache.dat"), "cache-changed");
+            RestoreResult completeRestored = m.RestoreBackup("Alpha", completePoint, null);
+            Check(File.ReadAllText(Path.Combine(profiles, "Alpha", id, "extras", "notes.txt")) == "parity-data" &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "extras", "deep", "nested.dat")) == "nested-bytes" &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == "complete-capture-saves" &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "temp", "telemetrycache.dat")) == "cache-changed" &&
+                  completeRestored.Files >= 3,
+                "restore brings back every captured entry and leaves the volatile temp cache untouched");
 
             string sharedDir = Path.Combine(profiles, "SharedAlias", id);
             Directory.CreateDirectory(sharedDir);
