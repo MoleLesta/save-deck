@@ -6,10 +6,8 @@ A small Windows GUI for the runner setup. It manages
 It is a replacement for older profile tools: same idea, but self-contained, with clear import
 rules and an explicit fullscreen setting.
 
-> Unofficial community tool, not affiliated with the runner authors or any game publisher.
-> Original code only: it includes no game or runner files or assets and extracts none — it only
-> organizes profile folders that already exist on your own disk from your own installation.
-> You must own the game.
+> Independent community utility. It contains no third-party files or assets; it only organizes
+> folders already present on your disk.
 
 ---
 
