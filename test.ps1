@@ -1,4 +1,4 @@
-# Compiles and runs the sandbox self-test for CNF Save Manager.
+# Compiles and runs the sandbox self-test for SaveDeck.
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
