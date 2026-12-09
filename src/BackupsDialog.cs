@@ -83,7 +83,7 @@ namespace SaveDeck
             Controls.Add(subtitleLabel);
 
             Label profileLabel = new Label();
-            profileLabel.Text = "PROFILE";
+            profileLabel.Text = "SHOWING BACKUPS FOR";
             profileLabel.Font = Theme.SmallBold;
             profileLabel.ForeColor = Theme.Faint;
             profileLabel.BackColor = Color.Transparent;
@@ -112,10 +112,18 @@ namespace SaveDeck
             autoToggle.CheckedChanged += delegate { SaveOptions(); };
             Controls.Add(autoToggle);
 
-            cloudSignButton = MakeButton("", ButtonKind.Secondary, Theme.Cyan, 270, 124, 52);
+            Label cloudLabel = new Label();
+            cloudLabel.Text = "GOOGLE DRIVE";
+            cloudLabel.Font = Theme.SmallBold;
+            cloudLabel.ForeColor = Theme.Faint;
+            cloudLabel.BackColor = Color.Transparent;
+            cloudLabel.SetBounds(264, 134, 96, 16);
+            Controls.Add(cloudLabel);
+
+            cloudSignButton = MakeButton("", ButtonKind.Secondary, Theme.Cyan, 364, 124, 52);
             cloudSignButton.ShowGoogleIcon = true;
             cloudSignButton.AccessibleName = "Sign in to Google";
-            cloudUploadButton = MakeButton("Upload backups", ButtonKind.Ghost, Theme.Muted, 330, 124, 160);
+            cloudUploadButton = MakeButton("Upload backups", ButtonKind.Ghost, Theme.Muted, 424, 124, 160);
             cloudSignButton.Click += delegate { CloudSignInOut(); };
             cloudUploadButton.Click += delegate { CloudUploadAll(); };
 
@@ -186,8 +194,8 @@ namespace SaveDeck
             tips.InitialDelay = 1200;
             tips.AutomaticDelay = 1200;
             tips.ReshowDelay = 300;
-            tips.SetToolTip(cloudSignButton, "Sign in to Google Drive");
-            tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive");
+            tips.SetToolTip(cloudSignButton, "Connect Google Drive (click again to disconnect)");
+            tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive. Drive keeps only the newest 3 snapshots per profile.");
             tips.SetToolTip(backupButton, "Back up this profile now");
             tips.SetToolTip(restoreButton, "Restore the selected backup");
             tips.SetToolTip(deleteButton, "Permanently delete the selected backup");
@@ -354,6 +362,10 @@ namespace SaveDeck
                 cloudStatusLabel.ForeColor = connected ? Theme.Muted : Theme.Faint;
             }
             if (cloudUploadButton != null) cloudUploadButton.Enabled = connected;
+            if (tips != null && cloudSignButton != null)
+                tips.SetToolTip(cloudSignButton, connected
+                    ? "Google Drive connected - click to disconnect"
+                    : "Connect Google Drive - sign in with one click");
         }
 
         private void CloudSignInOut()
@@ -563,9 +575,8 @@ namespace SaveDeck
                     : "Not uploaded yet";
             }
             detailInfo.Text = b.SizeText + "  •  " + b.Files + (b.Files == 1 ? " file" : " files") +
-                              "\r\n\r\nFolder\r\n" + Path.GetFileName(b.Dir) +
-                              (cloud.Length > 0 ? "\r\n\r\nCloud\r\n" + cloud : "") +
-                              "\r\n\r\n" + b.Dir;
+                              (cloud.Length > 0 ? "\r\n\r\nGoogle Drive\r\n" + cloud : "") +
+                              "\r\n\r\nStored in\r\n" + manager.BackupRoot;
         }
 
         private void RefreshButtons()

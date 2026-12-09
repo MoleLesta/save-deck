@@ -586,12 +586,12 @@ namespace SaveDeck
 
         private void OpenBackups(object sender, EventArgs e)
         {
-            string name = manager.ActiveProfile();
-            if (string.IsNullOrEmpty(name))
-            {
-                ProfileInfo selected = SelectedProfile();
-                if (selected != null) name = selected.Name;
-            }
+            // Open backups for what the user just selected, not whatever happens to
+            // be active - the dialog's subtitle names the profile either way.
+            string name = null;
+            ProfileInfo selected = SelectedProfile();
+            if (selected != null) name = selected.Name;
+            if (string.IsNullOrEmpty(name)) name = manager.ActiveProfile();
             if (string.IsNullOrEmpty(name))
             {
                 List<string> backupProfiles = manager.ListBackupProfiles();

@@ -211,17 +211,17 @@ namespace SaveDeck
             if (runnerInfo == null || !runnerInfo.Found)
             {
                 runnerPill.SetState("Runner not found", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
-                SetRunnerStatus("Runner not found", Theme.Amber);
+                SetRunnerStatus("not found - pick folder", Theme.Amber);
             }
             else if (runnerInfo.Version.Length == 0)
             {
                 runnerPill.SetState("Runner version unknown", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
-                SetRunnerStatus("Runner version unknown", Theme.Amber);
+                SetRunnerStatus("version unknown", Theme.Amber);
             }
             else
             {
                 runnerPill.SetState(baseLabel, Theme.Cyan, Theme.Tint(Theme.Cyan, 22), Theme.Cyan);
-                SetRunnerStatus("Runner " + runnerInfo.DisplayVersion + " - checking...", Theme.Muted);
+                SetRunnerStatus(runnerInfo.DisplayVersion + " - checking...", Theme.Muted);
             }
             runnerPill.Visible = true;
 
@@ -303,7 +303,7 @@ namespace SaveDeck
                 if (runnerInfo.Channel.Length > 0) label += "  -  " + runnerInfo.Channel;
                 else if (runnerInfo.FlavorLabel.Length > 0) label += "  -  " + runnerInfo.FlavorLabel;
                 runnerPill.SetState(label, Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
-                SetRunnerStatus(RunnerShortLabel() + " - check failed", Theme.Amber);
+                SetRunnerStatus("check failed", Theme.Amber);
                 runnerTip.SetToolTip(runnerPill,
                     "Could not check GitHub for updates:\n" + update.Error +
                     "\nClick to open the runner page; right-click to retry.");
@@ -319,7 +319,7 @@ namespace SaveDeck
                 string tag = update.LatestTag.Length > 0 ? update.LatestTag : update.LatestVersion;
                 runnerPill.SetState("Runner " + tag + " available",
                     Theme.Amber, Theme.Tint(Theme.Amber, 26), Theme.Amber);
-                SetRunnerStatus(RunnerShortLabel() + " - " + tag + " ready", Theme.Amber);
+                SetRunnerStatus("update ready: " + tag, Theme.Amber);
                 string tip = "Update available: " + (update.ReleaseName.Length > 0 ? update.ReleaseName : tag) +
                     "\nYou have " + runnerInfo.DisplayVersion + "; latest is " + tag +
                     "\nPackage: " + update.PackageLabel +
@@ -338,7 +338,7 @@ namespace SaveDeck
                 string label = "Runner " + runnerInfo.DisplayVersion + "  -  up to date";
                 runnerPill.SetState(label, Theme.Green, Theme.Tint(Theme.Green, 20), Theme.Green);
                 string latest = update.LatestTag.Length > 0 ? update.LatestTag : "latest";
-                SetRunnerStatus(RunnerShortLabel() + " - latest (" + latest + ")", Theme.Green);
+                SetRunnerStatus(runnerInfo.DisplayVersion + " - up to date", Theme.Green);
                 runnerTip.SetToolTip(runnerPill,
                     "Latest GitHub release: " + (update.LatestTag.Length > 0 ? update.LatestTag : "unknown") +
                     "\nClick to open the release page; right-click to check again.");
@@ -667,6 +667,7 @@ namespace SaveDeck
 
             if (string.IsNullOrEmpty(active))
             {
+                if (activeSectionLabel != null) activeSectionLabel.Text = "ACTIVE PROFILE";
                 activeLabel.Text = "No active profile";
                 activeAvatar.Text = "?";
                 activeAvatar.Accent = Theme.Faint;
@@ -679,6 +680,7 @@ namespace SaveDeck
             }
             else
             {
+                if (activeSectionLabel != null) activeSectionLabel.Text = "ACTIVE PROFILE - the game uses this one";
                 activeLabel.Text = active;
                 activeAvatar.Text = active;
                 Color tone = Theme.NameColor(active);
@@ -711,6 +713,23 @@ namespace SaveDeck
                 activeHeaderPill.SetState("ACTIVE: " + active.ToUpperInvariant(), tone, Theme.Tint(tone, 22), tone);
             }
 
+            if (launchActiveLabel != null)
+            {
+                if (!string.IsNullOrEmpty(active))
+                {
+                    launchActiveLabel.Text = active;
+                    launchActiveLabel.ForeColor = pi != null ? Theme.NameColor(active) : Theme.Text;
+                    launchActiveSub.Text = pi == null ? "" : ActiveSummaryText(pi).Replace("\r\n", "  •  ");
+                }
+                else
+                {
+                    launchActiveLabel.Text = "No active profile";
+                    launchActiveLabel.ForeColor = Theme.Amber;
+                    launchActiveSub.Text = "Open Profiles, click one, then press Use selected.";
+                }
+            }
+
+            UpdateSelectionChrome();
             activeStatePill.Width = Math.Min(140, Math.Max(96, activeStatePill.PreferredWidth()));
             savesPill.Width = 138;
             storagePill.Width = 196;
@@ -751,30 +770,96 @@ namespace SaveDeck
             }
 
             bool locked = game || launching;
-            setActiveButton.Enabled = !locked;
             importButton.Enabled = !locked;
-            duplicateButton.Enabled = !locked;
-            renameButton.Enabled = !locked;
-            deleteButton.Enabled = !locked;
-            privateButton.Enabled = !locked;
             purgeButton.Enabled = !game;
 
-            launchButton.Text = game ? "Game is running" : "Launch game";
-            if (!launching) launchButton.Enabled = !game;
-
+            string activeName = manager.ActiveProfile();
             if (game)
-            {
-                activeHint.Text = "Close the game to switch profiles or edit saves.";
-                activeHint.ForeColor = Theme.Amber;
-            }
+                launchButton.Text = "Game is running";
+            else if (!string.IsNullOrEmpty(activeName))
+                launchButton.Text = "Launch game - " + activeName;
             else
             {
-                activeHint.Text = "Switching repoints the runner data folder. Close the game first.";
-                activeHint.ForeColor = Theme.Faint;
+                ProfileInfo sel = SelectedProfile();
+                launchButton.Text = sel != null ? "Launch game with " + sel.Name : "Launch game";
             }
+            if (!launching) launchButton.Enabled = !game;
 
+            UpdateSelectionChrome();
             UpdateFrameGenUi();
             LayoutHeader();
+        }
+
+        /// <summary>
+        /// Keeps the green "Use" button, the toolbar and the banner hint in sync with the
+        /// selection, so it is always clear which profile is active, which one is merely
+        /// selected, and why a button is greyed out.
+        /// </summary>
+        private void UpdateSelectionChrome()
+        {
+            if (list == null) return;
+            ProfileInfo pi = SelectedProfile();
+            string active = manager.ActiveProfile();
+            bool locked = lastGameRunning || launching;
+            bool same = pi != null && !string.IsNullOrEmpty(active) &&
+                        string.Equals(pi.Name, active, StringComparison.OrdinalIgnoreCase);
+
+            if (setActiveButton != null)
+            {
+                if (pi == null)
+                    setActiveButton.Text = "Use selected profile";
+                else if (same)
+                    setActiveButton.Text = "✓ " + pi.Name + " is active";
+                else
+                    setActiveButton.Text = "Use " + pi.Name;
+                setActiveButton.Enabled = !locked && pi != null && !same;
+            }
+            if (duplicateButton != null) duplicateButton.Enabled = !locked && pi != null;
+            if (renameButton != null) renameButton.Enabled = !locked && pi != null;
+            if (deleteButton != null) deleteButton.Enabled = !locked && pi != null && !pi.IsActive;
+            if (privateButton != null) privateButton.Enabled = !locked && pi != null && pi.IsLinked;
+
+            if (tips != null)
+            {
+                if (setActiveButton != null)
+                    tips.SetToolTip(setActiveButton, pi == null
+                        ? "Select a profile first, then make it the active one"
+                        : same
+                            ? "\"" + pi.Name + "\" is already the active profile"
+                            : "Make \"" + pi.Name + "\" the active profile (the game will use it)");
+                if (deleteButton != null)
+                    tips.SetToolTip(deleteButton, pi != null && pi.IsActive
+                        ? "The active profile cannot be deleted. Switch to another profile first."
+                        : "Permanently delete the selected profile");
+                if (privateButton != null)
+                    tips.SetToolTip(privateButton, pi != null && pi.IsLinked
+                        ? "Copy the linked files into this profile so it becomes independent"
+                        : "This profile already holds a private copy (nothing to do)");
+            }
+
+            if (activeHint != null)
+            {
+                if (locked)
+                {
+                    activeHint.Text = "Close the game to switch profiles or edit saves.";
+                    activeHint.ForeColor = Theme.Amber;
+                }
+                else if (pi == null)
+                {
+                    activeHint.Text = "Select a profile below, then press Use selected.";
+                    activeHint.ForeColor = Theme.Faint;
+                }
+                else if (same)
+                {
+                    activeHint.Text = pi.Name + " is the active profile. Select another profile to switch.";
+                    activeHint.ForeColor = Theme.Green;
+                }
+                else
+                {
+                    activeHint.Text = "Selected: " + pi.Name + " (not active yet). Press the green button to switch.";
+                    activeHint.ForeColor = Theme.Faint;
+                }
+            }
         }
 
         private ProfileInfo SelectedProfile()
@@ -788,7 +873,9 @@ namespace SaveDeck
             ProfileInfo pi = SelectedProfile();
             if (pi == null) return;
             Color tone = pi.SavesBroken || pi.IsShared ? Theme.Red : pi.IsLinked ? Theme.Violet : pi.SaveReady ? Theme.Cyan : Theme.Amber;
-            SetStatus(pi.Name + "  -  " + ProfileStateLine(pi) + "  -  " + pi.Dir, tone, false);
+            SetStatus(pi.Name + "  •  " + ProfileStateLine(pi) +
+                (pi.IsActive ? "  •  active (the game uses this one)" : "  •  selected, not active"), tone, false);
+            UpdateSelectionChrome();
             int token = ++sizeToken;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
@@ -809,7 +896,7 @@ namespace SaveDeck
                         ListViewItem item = FindItem(pi);
                         if (item != null) item.SubItems[4].Text = pi.SizeText;
                         if (SelectedProfile() == pi)
-                            SetStatus(pi.Name + "  -  " + SaveDataText(pi) + NewestSaveSuffix(pi) + "  -  " + pi.Dir,
+                            SetStatus(pi.Name + "  •  " + SaveDataText(pi) + NewestSaveSuffix(pi),
                                 pi.SavesBroken || pi.IsShared ? Theme.Red : pi.IsLinked ? Theme.Violet : pi.SaveReady ? Theme.Cyan : Theme.Amber, false);
                         if (string.Equals(pi.Name, manager.ActiveProfile(), StringComparison.OrdinalIgnoreCase))
                             activeSizeLabel.Text = ActiveSummaryText(pi);

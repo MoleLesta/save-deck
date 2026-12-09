@@ -55,7 +55,7 @@ namespace SaveDeck
             TextRenderer.DrawText(g, "No save profiles yet", Theme.H3,
                 new Rectangle(10, cy - 6, Width - 20, 24), Theme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, "Create an empty profile, or import a save folder.",
+            TextRenderer.DrawText(g, "Press New profile, or Import save to bring in an existing save.",
                 Theme.Small, new Rectangle(10, cy + 18, Width - 20, 20), Theme.Faint,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         }

@@ -61,6 +61,7 @@ namespace SaveDeck
         private ModernButton launchNavButton;
         private ToolTip tips;
         private Avatar activeAvatar;
+        private Label activeSectionLabel;
         private Label activeLabel;
         private Label activePathLabel;
         private Pill activeStatePill;
@@ -76,6 +77,12 @@ namespace SaveDeck
         private CardPanel displayGroup;
         private CardPanel perfGroup;
         private CardPanel overlayGroup;
+        private CardPanel activeGroup;
+        private Label launchActiveSection;
+        private Label launchActiveLabel;
+        private Label launchActiveSub;
+        private ModernButton launchChangeButton;
+        private Label displayHintLabel;
         private Label launchTitle;
         private Label consoleFieldLabel;
         private Label displayFieldLabel;
@@ -181,7 +188,7 @@ namespace SaveDeck
             Controls.Add(titleLabel);
 
             subtitleLabel = new Label();
-            subtitleLabel.Text = "Save profiles, clean imports and instant switching";
+            subtitleLabel.Text = "Your save profiles, backups and launch settings";
             subtitleLabel.Font = Theme.Small;
             subtitleLabel.ForeColor = Theme.Muted;
             subtitleLabel.BackColor = Color.Transparent;
@@ -246,7 +253,7 @@ namespace SaveDeck
             layout.Controls.Add(top, 0, 0);
 
             profilesTitle = new Label();
-            profilesTitle.Text = "Save profiles";
+            profilesTitle.Text = "Your profiles";
             profilesTitle.Font = Theme.H2;
             profilesTitle.ForeColor = Theme.Text;
             profilesTitle.BackColor = Color.Transparent;
@@ -254,26 +261,31 @@ namespace SaveDeck
             top.Controls.Add(profilesTitle);
 
             profilesSubtitle = new Label();
-            profilesSubtitle.Text = "One profile = one person's saves. Switching is instant; no copying.";
+            profilesSubtitle.Text = "One profile = one person's saves. Click a profile, then press Use selected. Double-click a row to switch instantly.";
             profilesSubtitle.Font = Theme.Small;
             profilesSubtitle.ForeColor = Theme.Muted;
             profilesSubtitle.BackColor = Color.Transparent;
-            profilesSubtitle.SetBounds(2, 26, 430, 20);
+            profilesSubtitle.AutoEllipsis = true;
+            profilesSubtitle.SetBounds(2, 26, 430, 36);
             top.Controls.Add(profilesSubtitle);
 
             countPill = new Pill();
             countPill.SetState("0 PROFILES", Theme.Cyan, Theme.Tint(Theme.Cyan, 22), Theme.Cyan);
             countPill.SetBounds(560, 2, 120, 24);
             top.Controls.Add(countPill);
-            top.Resize += delegate { countPill.Left = Math.Max(0, top.ClientSize.Width - countPill.Width - 2); };
+            top.Resize += delegate
+            {
+                countPill.Left = Math.Max(0, top.ClientSize.Width - countPill.Width - 2);
+                profilesSubtitle.Width = Math.Max(200, top.ClientSize.Width - 140);
+            };
 
-            newButton = MakeToolButton(top, "New", "New", 0, 66, 64, ButtonKind.Secondary, Theme.Cyan);
-            importButton = MakeToolButton(top, "Import folder", "Import folder...", 70, 66, 128, ButtonKind.Primary, Theme.Cyan);
-            duplicateButton = MakeToolButton(top, "Duplicate", "Duplicate", 204, 66, 98, ButtonKind.Secondary, Theme.Indigo);
-            renameButton = MakeToolButton(top, "Rename", "Rename", 308, 66, 84, ButtonKind.Secondary, Theme.Violet);
-            deleteButton = MakeToolButton(top, "Delete", "Delete", 398, 66, 78, ButtonKind.Danger, Theme.Red);
-            privateButton = MakeToolButton(top, "Make private", "Make private", 482, 66, 124, ButtonKind.Ghost, Theme.Violet);
-            purgeButton = MakeToolButton(top, "Clean deleted", "Clean deleted", 612, 66, 116, ButtonKind.Ghost, Theme.Amber);
+            newButton = MakeToolButton(top, "New profile", "New profile", 0, 66, 118, ButtonKind.Secondary, Theme.Cyan);
+            importButton = MakeToolButton(top, "Import save", "Import save...", 124, 66, 118, ButtonKind.Primary, Theme.Cyan);
+            duplicateButton = MakeToolButton(top, "Duplicate", "Duplicate", 248, 66, 98, ButtonKind.Secondary, Theme.Indigo);
+            renameButton = MakeToolButton(top, "Rename", "Rename", 352, 66, 96, ButtonKind.Secondary, Theme.Violet);
+            deleteButton = MakeToolButton(top, "Delete", "Delete", 454, 66, 80, ButtonKind.Danger, Theme.Red);
+            privateButton = MakeToolButton(top, "Make private", "Make private", 540, 66, 124, ButtonKind.Ghost, Theme.Violet);
+            purgeButton = MakeToolButton(top, "Purge deleted", "Purge deleted", 670, 66, 124, ButtonKind.Ghost, Theme.Amber);
             purgeButton.Visible = false;
             newButton.Glyph = "\uE710";
             importButton.Glyph = "\uE8B7";
@@ -285,15 +297,15 @@ namespace SaveDeck
 
             list = new ProfileListView();
             list.Dock = DockStyle.Fill;
-            list.Columns.Add("Profile", 170);
-            list.Columns.Add("Active", 72);
-            list.Columns.Add("Saves", 72);
-            list.Columns.Add("Storage", 84);
-            list.Columns.Add("Size", 64);
-            list.Columns.Add("Newest story save", 220);
+            list.Columns.Add("Profile", 210);
+            list.Columns.Add("In use", 84);
+            list.Columns.Add("Saves", 96);
+            list.Columns.Add("Storage", 104);
+            list.Columns.Add("Size", 84);
+            list.Columns.Add("Last story save", 220);
             list.Resize += delegate
             {
-                int fixedWidth = 170 + 72 + 72 + 84 + 64;
+                int fixedWidth = 210 + 84 + 96 + 104 + 84;
                 int last = list.ClientSize.Width - fixedWidth - 4;
                 if (last > 140) list.Columns[5].Width = last;
             };
@@ -319,6 +331,8 @@ namespace SaveDeck
         private void BuildActiveSection()
         {
             Label section = MakeSectionLabel("ACTIVE PROFILE", 20, 16);
+            section.Width = 460;
+            activeSectionLabel = section;
             activeBanner.Controls.Add(section);
 
             activeAvatar = new Avatar();
@@ -412,10 +426,12 @@ namespace SaveDeck
             Controls.Add(sidebar);
 
             profilesNavButton = MakeSideButton("Profiles", "\uE77B", 16);
+            profilesNavButton.Kind = ButtonKind.Primary;
             backupsButton = MakeSideButton("Backups", "\uE81C", 96);
             backupsButton.Kind = ButtonKind.Primary;
-            backupsButton.Accent = Theme.Cyan;
+            backupsButton.Accent = Theme.Green;
             launchNavButton = MakeSideButton("Launch", "\uE768", 176);
+            launchNavButton.Kind = ButtonKind.Ghost;
 
             profilesNavButton.Click += delegate { ShowPage(false); };
             launchNavButton.Click += delegate { ShowPage(true); };
@@ -424,16 +440,16 @@ namespace SaveDeck
             tips.InitialDelay = 1200;
             tips.AutomaticDelay = 1200;
             tips.ReshowDelay = 300;
-            tips.SetToolTip(profilesNavButton, "Profiles - choose who is playing");
-            tips.SetToolTip(backupsButton, "Backups - restore or upload your copies");
-            tips.SetToolTip(launchNavButton, "Launch - scroll to the launch button");
+            tips.SetToolTip(profilesNavButton, "Profiles - pick who is playing");
+            tips.SetToolTip(backupsButton, "Backups - restore or upload saved copies");
+            tips.SetToolTip(launchNavButton, "Launch settings for the next game session");
             tips.SetToolTip(newButton, "Create a new empty profile");
             tips.SetToolTip(importButton, "Import a save folder into a new profile");
             tips.SetToolTip(duplicateButton, "Copy the selected profile");
             tips.SetToolTip(renameButton, "Rename the selected profile");
             tips.SetToolTip(deleteButton, "Permanently delete the selected profile");
             tips.SetToolTip(privateButton, "Copy linked files into this profile so it becomes independent");
-            tips.SetToolTip(purgeButton, "Remove hidden deleted profiles for good");
+            tips.SetToolTip(purgeButton, "Permanently remove hidden deleted-profile backups");
         }
 
         private ModernButton MakeSideButton(string text, string glyph, int y)
@@ -470,6 +486,38 @@ namespace SaveDeck
             overlayGroup.Elevated = false;
             overlayGroup.Radius = 12;
             launchCard.Controls.Add(overlayGroup);
+            activeGroup = new CardPanel();
+            activeGroup.Elevated = false;
+            activeGroup.Radius = 12;
+            launchCard.Controls.Add(activeGroup);
+
+            launchActiveSection = MakeSectionLabel("PROFILE FOR NEXT LAUNCH", 16, 12);
+            launchActiveSection.Width = 320;
+            activeGroup.Controls.Add(launchActiveSection);
+
+            launchActiveLabel = new Label();
+            launchActiveLabel.Text = "No active profile";
+            launchActiveLabel.Font = new Font("Segoe UI Semibold", 13f, FontStyle.Bold);
+            launchActiveLabel.ForeColor = Theme.Text;
+            launchActiveLabel.BackColor = Color.Transparent;
+            launchActiveLabel.AutoEllipsis = true;
+            launchActiveLabel.SetBounds(16, 34, 300, 26);
+            activeGroup.Controls.Add(launchActiveLabel);
+
+            launchActiveSub = new Label();
+            launchActiveSub.Font = Theme.Small;
+            launchActiveSub.ForeColor = Theme.Muted;
+            launchActiveSub.BackColor = Color.Transparent;
+            launchActiveSub.AutoEllipsis = true;
+            launchActiveSub.SetBounds(16, 64, 300, 18);
+            activeGroup.Controls.Add(launchActiveSub);
+
+            launchChangeButton = new ModernButton();
+            launchChangeButton.Text = "Change profile";
+            launchChangeButton.Kind = ButtonKind.Secondary;
+            launchChangeButton.SetBounds(16, 88, 160, 28);
+            launchChangeButton.Click += delegate { ShowPage(false); };
+            activeGroup.Controls.Add(launchChangeButton);
 
             Label title = MakeSectionLabel("LAUNCH", 18, 12);
             launchTitle = title;
@@ -497,6 +545,16 @@ namespace SaveDeck
             displaySeg.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             displayGroup.Controls.Add(displaySeg);
 
+            displayHintLabel = new Label();
+            displayHintLabel.Text = "Fullscreen covers the whole monitor. Windowed keeps a resizable window.";
+            displayHintLabel.Font = Theme.Small;
+            displayHintLabel.ForeColor = Theme.Faint;
+            displayHintLabel.BackColor = Color.Transparent;
+            displayHintLabel.AutoEllipsis = true;
+            displayHintLabel.SetBounds(18, 152, 336, 18);
+            displayHintLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            displayGroup.Controls.Add(displayHintLabel);
+
             Label fgLabel = MakeFieldLabel("DLSS Frame Generation", 18, 154);
             frameGenFieldLabel = fgLabel;
             perfGroup.Controls.Add(fgLabel);
@@ -518,7 +576,7 @@ namespace SaveDeck
             frameGenStatusLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             perfGroup.Controls.Add(frameGenStatusLabel);
 
-            Label capLabel = MakeFieldLabel("FPS cap", 18, 178);
+            Label capLabel = MakeFieldLabel("FPS cap (max frames/sec)", 18, 178);
             fpsCapFieldLabel = capLabel;
             perfGroup.Controls.Add(capLabel);
 
@@ -561,7 +619,7 @@ namespace SaveDeck
                 "Higher caps need more CPU/GPU; 60 is stable on this runner.");
 
             launchHint = new Label();
-            launchHint.Text = "Fullscreen covers the monitor. Windowed keeps a resizable window.";
+            launchHint.Text = "The FPS counter cycles with F9 in game. Settings apply on the next launch.";
             launchHint.Font = Theme.Small;
             launchHint.ForeColor = Theme.Faint;
             launchHint.BackColor = Color.Transparent;
@@ -610,7 +668,7 @@ namespace SaveDeck
             Controls.Add(runnerRow);
 
             Label runnerLabel = new Label();
-            runnerLabel.Text = "runner folder";
+            runnerLabel.Text = "Runner folder:";
             runnerLabel.Font = Theme.Small;
             runnerLabel.ForeColor = Theme.Faint;
             runnerLabel.BackColor = Color.Transparent;
@@ -630,8 +688,14 @@ namespace SaveDeck
             browseRunnerButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             runnerRow.Controls.Add(browseRunnerButton);
 
+            if (tips != null)
+            {
+                tips.SetToolTip(runnerBox, "Folder that contains the runner executable. Paste a path and press Enter, or use Browse.");
+                tips.SetToolTip(browseRunnerButton, "Choose the runner folder");
+            }
+
             runnerStatusLabel = new Label();
-            runnerStatusLabel.Text = "Runner: checking...";
+            runnerStatusLabel.Text = "checking...";
             runnerStatusLabel.Font = Theme.Small;
             runnerStatusLabel.ForeColor = Theme.Muted;
             runnerStatusLabel.BackColor = Color.Transparent;
@@ -650,9 +714,9 @@ namespace SaveDeck
             profilesPage.Visible = !launch;
             launchPage.Visible = launch;
             if (profilesNavButton != null)
-                profilesNavButton.Kind = launch ? ButtonKind.Secondary : ButtonKind.Primary;
+                profilesNavButton.Kind = launch ? ButtonKind.Ghost : ButtonKind.Primary;
             if (launchNavButton != null)
-                launchNavButton.Kind = launch ? ButtonKind.Primary : ButtonKind.Secondary;
+                launchNavButton.Kind = launch ? ButtonKind.Primary : ButtonKind.Ghost;
         }
 
         private void LayoutShell()
@@ -670,7 +734,7 @@ namespace SaveDeck
             if (launchPage != null) launchPage.SetBounds(132, bodyTop, pageW, pageH);
 
             bool compact = pageH < 620;
-            int bannerH = compact ? 164 : 184;
+            int bannerH = compact ? 164 : 206;
             if (activeBanner != null) activeBanner.SetBounds(0, 0, pageW, bannerH);
             profilesCard.SetBounds(0, bannerH + 12, pageW, Math.Max(120, pageH - bannerH - 12));
 
@@ -687,6 +751,7 @@ namespace SaveDeck
                 activeSizeLabel.SetBounds(20, 124, iw, 34);
                 activeHint.Visible = false;
                 setActiveButton.SetBounds(pageW - 230, 38, 210, 36);
+                if (activeSectionLabel != null) activeSectionLabel.Width = Math.Max(200, iw - 240);
                 openDataButton.SetBounds(pageW - 230, 80, 210, 30);
             }
             else
@@ -698,7 +763,9 @@ namespace SaveDeck
                 savesPill.SetBounds(148, 112, 150, 26);
                 storagePill.SetBounds(304, 112, 208, 26);
                 activeSizeLabel.SetBounds(20, 146, iw, 34);
-                activeHint.Visible = false;
+                activeHint.Visible = true;
+                activeHint.SetBounds(20, 182, iw, 18);
+                if (activeSectionLabel != null) activeSectionLabel.Width = Math.Max(200, iw - 240);
                 setActiveButton.SetBounds(pageW - 230, 44, 210, 40);
                 openDataButton.SetBounds(pageW - 230, 92, 210, 34);
             }
@@ -713,17 +780,24 @@ namespace SaveDeck
                 int lw2 = (lw - 16) / 2;
                 int x2 = 20 + lw2 + 16;
                 launchTitle.SetBounds(20, 16, 220, 18);
-                displayGroup.SetBounds(20, 44, lw2, 164);
-                perfGroup.SetBounds(x2, 44, lw2, 164);
-                overlayGroup.SetBounds(20, 224, lw2, 124);
+                int row2Y = Math.Max(232, pageH - 64 - 16 - 150);
+                displayGroup.SetBounds(20, 44, lw2, 176);
+                perfGroup.SetBounds(x2, 44, lw2, 176);
+                overlayGroup.SetBounds(20, row2Y, lw2, 150);
+                activeGroup.SetBounds(x2, row2Y, lw2, 150);
+                launchActiveSection.SetBounds(16, 12, lw2 - 32, 18);
+                launchActiveLabel.SetBounds(16, 34, lw2 - 32, 26);
+                launchActiveSub.SetBounds(16, 64, lw2 - 32, 18);
+                launchChangeButton.SetBounds(16, 88, 160, 28);
                 consoleFieldLabel.SetBounds(16, 12, 240, 18);
                 consoleSeg.SetBounds(16, 34, lw2 - 32, 34);
                 displayFieldLabel.SetBounds(16, 82, 240, 18);
                 displaySeg.SetBounds(16, 102, lw2 - 32, 34);
+                displayHintLabel.SetBounds(16, 142, lw2 - 32, 18);
                 frameGenFieldLabel.SetBounds(16, 12, 240, 18);
                 frameGenSeg.SetBounds(16, 34, lw2 - 32, 34);
                 frameGenStatusLabel.SetBounds(16, 74, lw2 - 32, 16);
-                fpsCapFieldLabel.SetBounds(16, 104, 150, 18);
+                fpsCapFieldLabel.SetBounds(16, 104, 240, 18);
                 fpsCapSelect.SetBounds(16, 124, lw2 - 32, 34);
                 fpsToggle.SetBounds(16, 14, lw2 - 32, 32);
                 mapMouseToggle.SetBounds(16, 54, lw2 - 32, 32);
@@ -735,19 +809,26 @@ namespace SaveDeck
                 launchTitle.SetBounds(20, 16, 220, 18);
                 displayGroup.SetBounds(20, 44, lw, 150);
                 perfGroup.SetBounds(20, 206, lw, 168);
-                overlayGroup.SetBounds(20, 386, lw, 96);
+                int halfW = (lw - 16) / 2;
+                overlayGroup.SetBounds(20, 386, halfW, 118);
+                activeGroup.SetBounds(20 + halfW + 16, 386, halfW, 118);
+                launchActiveSection.SetBounds(16, 12, halfW - 32, 18);
+                launchActiveLabel.SetBounds(16, 34, halfW - 32, 26);
+                launchActiveSub.SetBounds(16, 64, halfW - 32, 18);
+                launchChangeButton.SetBounds(16, 86, 150, 26);
                 consoleFieldLabel.SetBounds(16, 12, 240, 18);
                 consoleSeg.SetBounds(16, 34, lw - 32, 32);
                 displayFieldLabel.SetBounds(16, 78, 240, 18);
                 displaySeg.SetBounds(16, 98, lw - 32, 32);
+                displayHintLabel.SetBounds(16, 132, lw - 32, 16);
                 frameGenFieldLabel.SetBounds(16, 12, 240, 18);
                 frameGenSeg.SetBounds(16, 34, lw - 32, 32);
                 frameGenStatusLabel.SetBounds(16, 72, lw - 32, 16);
-                fpsCapFieldLabel.SetBounds(16, 96, 150, 18);
+                fpsCapFieldLabel.SetBounds(16, 96, 240, 18);
                 fpsCapSelect.SetBounds(16, 116, lw - 32, 32);
-                fpsToggle.SetBounds(16, 14, (lw - 40) / 2, 30);
-                mapMouseToggle.SetBounds(16 + (lw - 40) / 2 + 8, 14, (lw - 40) / 2, 30);
-                launchHint.SetBounds(16, 54, lw - 32, 18);
+                fpsToggle.SetBounds(16, 14, halfW - 32, 30);
+                mapMouseToggle.SetBounds(16, 52, halfW - 32, 30);
+                launchHint.SetBounds(16, 90, halfW - 32, 18);
                 launchHint.Visible = pageH >= 560;
             }
             launchButton.SetBounds(20, pageH - 64, pageW - 40, 48);
@@ -765,10 +846,10 @@ namespace SaveDeck
             Control box = runnerRow.Controls[1];
             Control browse = runnerRow.Controls[2];
             Control status = runnerRow.Controls[3];
-            label.SetBounds(0, 0, 180, 16);
-            status.SetBounds(0, 18, 180, 18);
+            label.SetBounds(0, 2, 176, 16);
+            status.SetBounds(0, 22, 176, 16);
             browse.SetBounds(runnerRow.Width - 96, 3, 96, 36);
-            box.SetBounds(188, 3, Math.Max(60, runnerRow.Width - 188 - 104), 36);
+            box.SetBounds(184, 3, Math.Max(60, runnerRow.Width - 184 - 104), 36);
         }
 
         private void LayoutHeader()
