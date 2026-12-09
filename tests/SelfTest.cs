@@ -747,6 +747,11 @@ namespace SaveDeck
             Check(authUrl.IndexOf("drive.file") >= 0 && authUrl.IndexOf("state=state42") >= 0 &&
                   authUrl.IndexOf("access_type=offline") >= 0,
                 "sign-in URL requests offline drive.file access");
+            AppConfig effCfg = new AppConfig();
+            effCfg.CloudClientId = "user-client";
+            Check(CloudSync.EffectiveClientId(effCfg) == "user-client" &&
+                  !CloudSync.HasOAuthClient(effCfg),
+                "per-user client id overrides the built-in one");
             Check(CloudSync.EscapeDriveQuery("a'b\\c") == "a\\'b\\\\c",
                 "drive query escaping handles quotes and backslashes");
             Check(CloudSync.JsonString("{\"access_token\":\"abc-123\",\"email\":\"a@b.com\"}", "email") == "a@b.com" &&

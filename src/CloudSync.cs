@@ -24,6 +24,26 @@ namespace SaveDeck
     {
         public const string Scope = "https://www.googleapis.com/auth/drive.file";
         public const string RootFolderName = "SaveDeck Backups";
+        // Developer-registered Desktop OAuth client, embedded so end users only click
+        // the Google button and sign in in the browser. Fill these in before release;
+        // per-user settings (if set) override them.
+        public const string BuiltInClientId = "";
+        public const string BuiltInClientSecret = "";
+
+        public static string EffectiveClientId(AppConfig cfg)
+        {
+            return cfg != null && !string.IsNullOrEmpty(cfg.CloudClientId) ? cfg.CloudClientId : BuiltInClientId;
+        }
+
+        public static string EffectiveClientSecret(AppConfig cfg)
+        {
+            return cfg != null && !string.IsNullOrEmpty(cfg.CloudClientSecret) ? cfg.CloudClientSecret : BuiltInClientSecret;
+        }
+
+        public static bool HasOAuthClient(AppConfig cfg)
+        {
+            return EffectiveClientId(cfg).Length > 0 && EffectiveClientSecret(cfg).Length > 0;
+        }
 
         private static readonly object tokenLock = new object();
         private static string accessToken = "";
@@ -54,8 +74,8 @@ namespace SaveDeck
         public static string SignIn(AppConfig cfg, Action<string> progress)
         {
             if (cfg == null) throw new CloudException("App settings are missing.");
-            if (string.IsNullOrEmpty(cfg.CloudClientId) || string.IsNullOrEmpty(cfg.CloudClientSecret))
-                throw new CloudException("Add your Google client ID and client secret first (Cloud even if you just saved).");
+            if (!HasOAuthClient(cfg))
+                throw new CloudException("No Google OAuth client is configured in this build.");
 
             HttpListener listener = null;
             string redirect = null;
@@ -78,7 +98,7 @@ namespace SaveDeck
             try
             {
                 if (progress != null) progress("Opening your browser to sign in to Google...");
-                Process.Start(BuildAuthUrl(cfg.CloudClientId, redirect, state));
+                Process.Start(BuildAuthUrl(EffectiveClientId(cfg), redirect, state));
 
                 HttpListenerContext ctx = listener.GetContext();
                 Dictionary<string, string> query = ParseQuery(ctx.Request.Url == null ? "" : ctx.Request.Url.Query);
@@ -105,8 +125,8 @@ namespace SaveDeck
                     throw new CloudException("Sign-in state mismatch. Please try again.");
 
                 if (progress != null) progress("Finishing sign-in...");
-                string form = "client_id=" + Uri.EscapeDataString(cfg.CloudClientId) +
-                              "&client_secret=" + Uri.EscapeDataString(cfg.CloudClientSecret) +
+                string form = "client_id=" + Uri.EscapeDataString(EffectiveClientId(cfg)) +
+                              "&client_secret=" + Uri.EscapeDataString(EffectiveClientSecret(cfg)) +
                               "&code=" + Uri.EscapeDataString(code) +
                               "&grant_type=authorization_code" +
                               "&redirect_uri=" + Uri.EscapeDataString(redirect);
@@ -323,8 +343,8 @@ namespace SaveDeck
                 if (accessToken.Length > 0 && accessExpiry > DateTime.Now.AddSeconds(60))
                     return accessToken;
             }
-            string form = "client_id=" + Uri.EscapeDataString(cfg.CloudClientId ?? "") +
-                          "&client_secret=" + Uri.EscapeDataString(cfg.CloudClientSecret ?? "") +
+            string form = "client_id=" + Uri.EscapeDataString(EffectiveClientId(cfg)) +
+                          "&client_secret=" + Uri.EscapeDataString(EffectiveClientSecret(cfg)) +
                           "&refresh_token=" + Uri.EscapeDataString(cfg.CloudRefreshToken ?? "") +
                           "&grant_type=refresh_token";
             string body = TokenPost(form);

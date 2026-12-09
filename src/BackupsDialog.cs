@@ -109,8 +109,9 @@ namespace SaveDeck
             autoToggle.CheckedChanged += delegate { SaveOptions(); };
             Controls.Add(autoToggle);
 
-            cloudSignButton = MakeButton("Sign in to Google", ButtonKind.Secondary, Theme.Cyan, 270, 124, 180);
-            cloudUploadButton = MakeButton("Upload backups", ButtonKind.Ghost, Theme.Muted, 458, 124, 160);
+            cloudSignButton = MakeButton("", ButtonKind.Secondary, Theme.Cyan, 270, 124, 52);
+            cloudSignButton.ShowGoogleIcon = true;
+            cloudUploadButton = MakeButton("Upload backups", ButtonKind.Ghost, Theme.Muted, 330, 124, 160);
             cloudSignButton.Click += delegate { CloudSignInOut(); };
             cloudUploadButton.Click += delegate { CloudUploadAll(); };
 
@@ -301,8 +302,8 @@ namespace SaveDeck
             bool signed = CloudSync.IsSignedIn(config);
             bool folderMode = !string.IsNullOrEmpty(config.CloudDrivePath);
             bool connected = signed || folderMode;
-            if (cloudSignButton != null)
-                cloudSignButton.Text = connected ? "Disconnect" : "Sign in to Google";
+            // The Google button is icon-only in both states; the status line below it
+            // says whether we are connected, and clicking while connected disconnects.
             if (cloudStatusLabel != null)
             {
                 cloudStatusLabel.Text = folderMode && !signed
@@ -352,9 +353,30 @@ namespace SaveDeck
                 return;
             }
 
-            // No Drive folder yet: open Google's own download/sign-in page in the default
-            // browser, then watch for the Drive folder to appear and connect automatically.
-            try { Process.Start("https://www.google.com/drive/download/"); } catch { }
+            // No Drive folder yet. With an OAuth client available this is the straight
+            // browser sign-in below; otherwise open Google's sign-in page and watch for
+            // the Drive folder to appear, then connect automatically.
+            if (CloudSync.HasOAuthClient(config))
+            {
+                SetStatus("Waiting for Google sign-in in your browser...", Theme.Cyan);
+                Exception oauthError;
+                string email = ProgressDialog.Run<string>(this, "Signing in to Google Drive",
+                    delegate(Action<string> report) { return CloudSync.SignIn(config, report); }, out oauthError);
+                if (oauthError != null)
+                {
+                    SetStatus("Google sign-in failed: " + oauthError.Message, Theme.Red);
+                    ShowError("Google sign-in failed", oauthError);
+                    RefreshCloudUi();
+                    return;
+                }
+                RefreshCloudUi();
+                RefreshButtons();
+                SetStatus("Signed in to Google Drive" + (string.IsNullOrEmpty(email) ? "" : " as " + email) +
+                          ". New backups will upload automatically.", Theme.Green);
+                return;
+            }
+
+            try { Process.Start("https://accounts.google.com/signin/v2/identifier"); } catch { }
             SetStatus("Waiting for Google Drive - sign in in your browser, then this connects automatically.", Theme.Cyan);
             WatchForDriveFolder();
         }

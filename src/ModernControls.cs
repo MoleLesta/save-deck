@@ -24,6 +24,8 @@ namespace SaveDeck
         public string Glyph = "";
         public int Radius = 10;
         public bool AlignLeft = false;
+        /// <summary>Draws the multicolor Google "G" mark (white button) instead of the themed fill.</summary>
+        public bool ShowGoogleIcon = false;
 
         public ModernButton()
         {
@@ -74,6 +76,18 @@ namespace SaveDeck
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
             bool on = Enabled;
             Color text = ForeColor;
+
+            if (ShowGoogleIcon)
+            {
+                Color back = !on ? Color.FromArgb(210, 210, 210)
+                    : hover ? Color.FromArgb(250, 250, 250) : Color.FromArgb(255, 255, 255);
+                if (down && on) back = Color.FromArgb(232, 232, 232);
+                Theme.FillRound(g, new SolidBrush(back), r, Radius);
+                using (Pen p = new Pen(Color.FromArgb(205, 205, 205)))
+                    Theme.DrawRound(g, p, r, Radius);
+                DrawGoogleG(g, r, on);
+                return;
+            }
 
             switch (kind)
             {
@@ -138,6 +152,33 @@ namespace SaveDeck
                 new Rectangle(start + glyphW, cy, textSize.Width + 2, textSize.Height), text,
                 TextFormatFlags.Left | TextFormatFlags.NoPadding);
             glyphFont.Dispose();
+        }
+
+        private static void DrawGoogleG(Graphics g, Rectangle bounds, bool on)
+        {
+            int size = Math.Min(bounds.Width, bounds.Height) - 12;
+            if (size < 8) size = 8;
+            Rectangle box = new Rectangle(
+                bounds.X + (bounds.Width - size) / 2,
+                bounds.Y + (bounds.Height - size) / 2,
+                size - 1, size - 1);
+            float w = Math.Max(2f, size / 6f);
+            Color red = on ? Color.FromArgb(234, 67, 53) : Color.FromArgb(170, 170, 170);
+            Color yellow = on ? Color.FromArgb(251, 188, 5) : Color.FromArgb(165, 165, 165);
+            Color green = on ? Color.FromArgb(52, 168, 83) : Color.FromArgb(160, 160, 160);
+            Color blue = on ? Color.FromArgb(66, 133, 244) : Color.FromArgb(155, 155, 155);
+            using (Pen pRed = new Pen(red, w))
+            using (Pen pYellow = new Pen(yellow, w))
+            using (Pen pGreen = new Pen(green, w))
+            using (Pen pBlue = new Pen(blue, w))
+            {
+                g.DrawArc(pRed, box, 180f, 170f);
+                g.DrawArc(pYellow, box, 95f, 80f);
+                g.DrawArc(pGreen, box, 35f, 60f);
+                g.DrawArc(pBlue, box, -55f, 110f);
+                using (SolidBrush b = new SolidBrush(blue))
+                    g.FillRectangle(b, box.X + box.Width / 2, box.Y + box.Height / 2 - (int)(w / 2), box.Width / 2, (int)Math.Ceiling(w));
+            }
         }
     }
 
