@@ -21,11 +21,10 @@ folder with the runner executable.
 
 ## Cloud backup (optional)
 
-In **Save backups**, press **Sign in to Google**. With the Google Drive
-desktop app installed it connects to that folder automatically and copies
-sync through it; otherwise it opens a browser sign-in using an OAuth client
-ID/secret from Google Cloud Console (Drive API enabled). **Upload backups**
-sends existing ones.
+In **Save backups**, press **Sign in to Google**. It connects to the
+Google Drive desktop folder automatically once Drive is signed in there
+(the button opens Google's download/sign-in page if needed and connects
+by itself when Drive appears). **Upload backups** sends existing ones.
 
 ## Safety
 

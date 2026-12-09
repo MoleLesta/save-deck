@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace SaveDeck
@@ -351,48 +352,52 @@ namespace SaveDeck
                 return;
             }
 
-            try { Process.Start("https://drive.google.com/drive/my-drive"); } catch { }
-            if (MessageBox.Show(this,
-                    "Google Drive for desktop was not found on this PC.\n\n" +
-                    "Install it and sign in once (Google handles that sign-in), then press this button again — backups then sync automatically.\n\n" +
-                    "Continue with browser sign-in using an OAuth client ID/secret instead?",
-                    "Sign in to Google", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            {
-                SetStatus("Install Google Drive for desktop, sign in there, then press Sign in to Google again.", Theme.Amber);
-                return;
-            }
-            if (string.IsNullOrEmpty(config.CloudClientId))
-            {
-                string id = PromptDialog.Ask(this, "Google client ID",
-                    "Paste your OAuth client ID (Google Cloud Console > Credentials):", config.CloudClientId);
-                if (id == null || id.Trim().Length == 0) return;
-                config.CloudClientId = id.Trim();
-            }
-            if (string.IsNullOrEmpty(config.CloudClientSecret))
-            {
-                string secret = PromptDialog.Ask(this, "Google client secret",
-                    "Paste your OAuth client secret:", "");
-                if (secret == null || secret.Trim().Length == 0) return;
-                config.CloudClientSecret = secret.Trim();
-            }
-            config.Save(AppPaths.ConfigFile);
+            // No Drive folder yet: open Google's own download/sign-in page in the default
+            // browser, then watch for the Drive folder to appear and connect automatically.
+            try { Process.Start("https://www.google.com/drive/download/"); } catch { }
+            SetStatus("Waiting for Google Drive - sign in in your browser, then this connects automatically.", Theme.Cyan);
+            WatchForDriveFolder();
+        }
 
-            SetStatus("Waiting for Google sign-in in your browser...", Theme.Cyan);
-            Exception error;
-            string email = ProgressDialog.Run<string>(this, "Signing in to Google Drive",
-                delegate(Action<string> report) { return CloudSync.SignIn(config, report); }, out error);
-            if (error != null)
+        private volatile bool cloudWatching;
+
+        private void WatchForDriveFolder()
+        {
+            if (cloudWatching) return;
+            cloudWatching = true;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                SetStatus("Google sign-in failed: " + error.Message, Theme.Red);
-                ShowError("Google sign-in failed", error);
-                RefreshCloudUi();
-                return;
-            }
-            RefreshCloudUi();
-            RefreshButtons();
-            SetStatus("Signed in to Google Drive" + (string.IsNullOrEmpty(email) ? "" : " as " + email) +
-                      ". New backups will upload automatically.", Theme.Green);
+                try
+                {
+                    for (int i = 0; i < 90 && !IsDisposed; i++)
+                    {
+                        string driveFolder = CloudSync.FindGoogleDriveFolder();
+                        if (driveFolder != null)
+                        {
+                            string found = driveFolder;
+                            BeginInvoke(new MethodInvoker(delegate
+                            {
+                                try
+                                {
+                                    if (CloudSync.IsSignedIn(config) || !string.IsNullOrEmpty(config.CloudDrivePath)) return;
+                                    config.CloudDrivePath = found;
+                                    config.CloudEnabled = true;
+                                    config.Save(AppPaths.ConfigFile);
+                                    RefreshCloudUi();
+                                    RefreshButtons();
+                                    SetStatus("Connected to your Google Drive folder. Uploading existing backups...", Theme.Green);
+                                    CloudUploadAll();
+                                }
+                                catch { }
+                            }));
+                            return;
+                        }
+                        Thread.Sleep(4000);
+                    }
+                }
+                catch { }
+                finally { cloudWatching = false; }
+            });
         }
 
         private void CloudUploadAll()
