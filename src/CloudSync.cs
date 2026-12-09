@@ -664,6 +664,14 @@ namespace SaveDeck
                         localLatest = local != null && local.IsLatest;
                     }
                     PruneLocalSnapshots(cfg, profileName, localLatest);
+                    // Garbage-collect the profile folder itself once it is empty (its last
+                    // snapshot was deleted): a deleted profile must leave no folder behind.
+                    if (Directory.Exists(profileDir) &&
+                        Directory.GetFileSystemEntries(profileDir).Length == 0)
+                    {
+                        try { FileUtil.DeleteTreeSafe(profileDir); } catch { }
+                        continue;
+                    }
                     foreach (string snapDir in Directory.GetDirectories(profileDir))
                     {
                         string snapName = Path.GetFileName(snapDir);
@@ -697,12 +705,17 @@ namespace SaveDeck
             Dictionary<string, FolderListing> cache =
                 new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase);
             FolderListing rootListing = LoadListing(cfg, rootId, cache);
+            List<string> emptyProfileIds = new List<string>();
             foreach (KeyValuePair<string, string> profileEntry in rootListing.IdByName)
             {
                 string mime;
                 if (!rootListing.MimeByName.TryGetValue(profileEntry.Key, out mime) || mime != FolderMime) continue;
                 string profileFolderName = profileEntry.Key;
                 FolderListing profileListing = LoadListing(cfg, profileEntry.Value, cache);
+                // A profile folder with nothing in it is residue of a deleted profile:
+                // collect it for removal below (only on the managing listing path).
+                if (pruneLegacy && profileListing.IdByName.Count == 0)
+                    emptyProfileIds.Add(profileEntry.Value);
                 foreach (KeyValuePair<string, string> snapEntry in profileListing.IdByName)
                 {
                     string snapMime;
@@ -728,7 +741,15 @@ namespace SaveDeck
                 }
             }
             SortCloudBackups(result);
-            if (pruneLegacy) result = PruneCloudLegacy(cfg, result, backupRoot);
+            if (pruneLegacy)
+            {
+                foreach (string emptyId in emptyProfileIds)
+                {
+                    try { DeleteRemoteTree(cfg, emptyId); }
+                    catch (Exception ex) { LogCloud(ex); }
+                }
+                result = PruneCloudLegacy(cfg, result, backupRoot);
+            }
             return result;
         }
 
@@ -966,25 +987,48 @@ namespace SaveDeck
         /// straight from the folder listings — no backup.ini download involved, so a
         /// snapshot whose metadata fails to download is still found (and deletable).
         /// </summary>
-        private static List<KeyValuePair<string, string>> RemoteSnapshotEntries(AppConfig cfg, string profile)
+        /// <summary>Drive folder id of one profile's folder inside the app root, or "".</summary>
+        private static string RemoteProfileFolderId(AppConfig cfg, string profile)
         {
-            List<KeyValuePair<string, string>> result = new List<KeyValuePair<string, string>>();
             string rootId = FindFolder(cfg, RootFolderName, "root");
-            if (rootId.Length == 0) return result;
+            if (rootId.Length == 0) return "";
             FolderListing rootListing = LoadListing(cfg, rootId,
                 new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase));
-            string profileId = "";
             foreach (KeyValuePair<string, string> entry in rootListing.IdByName)
             {
                 string mime;
                 if (!rootListing.MimeByName.TryGetValue(entry.Key, out mime) || mime != FolderMime) continue;
                 if (string.Equals(SaveBackups.SafeName(entry.Key), SaveBackups.SafeName(profile),
                         StringComparison.OrdinalIgnoreCase))
-                {
-                    profileId = entry.Value;
-                    break;
-                }
+                    return entry.Value;
             }
+            return "";
+        }
+
+        /// <summary>
+        /// Removes a profile's own folder from Drive once it holds nothing (its last
+        /// snapshot was deleted). Deleting a profile's backups is equivalent to deleting
+        /// the profile from the cloud: no folder may be left behind. Best effort —
+        /// failures are logged; the next listing's garbage collection retries.
+        /// </summary>
+        private static void DeleteEmptyRemoteProfileFolder(AppConfig cfg, string profile)
+        {
+            try
+            {
+                string profileId = RemoteProfileFolderId(cfg, profile);
+                if (profileId.Length == 0) return;
+                FolderListing listing = LoadListing(cfg, profileId,
+                    new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase));
+                if (listing.IdByName.Count > 0) return;
+                DeleteRemoteTree(cfg, profileId);
+            }
+            catch (Exception ex) { LogCloud(ex); }
+        }
+
+        private static List<KeyValuePair<string, string>> RemoteSnapshotEntries(AppConfig cfg, string profile)
+        {
+            List<KeyValuePair<string, string>> result = new List<KeyValuePair<string, string>>();
+            string profileId = RemoteProfileFolderId(cfg, profile);
             if (profileId.Length == 0) return result;
             FolderListing profileListing = LoadListing(cfg, profileId,
                 new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase));
@@ -1027,6 +1071,8 @@ namespace SaveDeck
                     DeleteRemoteTree(cfg, entry.Value);
                     removed++;
                 }
+                // Last snapshot gone -> the profile folder goes too, leaving nothing behind.
+                DeleteEmptyRemoteProfileFolder(cfg, profile);
                 return removed;
             }
 
@@ -1059,7 +1105,7 @@ namespace SaveDeck
                         removed++;
                     }
                 }
-                if (removed > 0) PruneEmptyMirrorProfile(cfg, profile);
+                PruneEmptyMirrorProfile(cfg, profile);
                 return removed;
             }
             return 0;
@@ -1080,6 +1126,9 @@ namespace SaveDeck
                     DeleteRemoteTree(cfg, entry.Value);
                     removed++;
                 }
+                // Deleting a profile's backups deletes the profile from the cloud:
+                // remove its folder too once the last snapshot is gone.
+                DeleteEmptyRemoteProfileFolder(cfg, profile);
                 return removed;
             }
             if (!string.IsNullOrEmpty(cfg.CloudDrivePath))

@@ -978,6 +978,15 @@ namespace SaveDeck
                   Path.GetFileName(orphanLeft[0]) == "20200102-000003-000",
                 "mirror prune keeps only the newest legacy snapshot for a cloud-only profile");
 
+            // An empty profile folder in the mirror (residue of a deleted profile) is
+            // garbage-collected by the listing itself: deleting a profile's backups
+            // deletes the profile folder too, leaving nothing behind.
+            string ghostMirror = Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "Ghost");
+            Directory.CreateDirectory(ghostMirror);
+            CloudSync.ListCloudBackupsLocal(cfg);
+            Check(!Directory.Exists(ghostMirror),
+                "listing removes an empty cloud profile folder left by a deleted profile");
+
             // Delete-all for a profile: every local + cloud copy goes, profile untouched.
             BackupInfo keep1 = m.BackupProfile("Alpha", "manual", null);
             CloudSync.UploadSnapshotLocal(cfg, keep1, null);
