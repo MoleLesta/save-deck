@@ -734,6 +734,22 @@ namespace SaveDeck
                   !Directory.Exists(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta")),
                 "deleting the last backup removes the profile entry folder");
 
+            // Migration: a pre-rolling profile (only timestamped snapshots) is cleaned on
+            // first sight — newest becomes "latest", the rest are permanently deleted.
+            BackupInfo betaLegacy = m.BackupProfile("Beta", "manual", null);
+            string betaNewerDir = Path.Combine(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta"), "20261202-222222-222");
+            string betaOlderDir = Path.Combine(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta"), "20261201-111111-111");
+            FileUtil.CopyTree(betaLegacy.Dir, betaOlderDir, null, "backup");
+            File.WriteAllText(Path.Combine(betaOlderDir, "saves", "slot1", "save.dat"), "beta-older");
+            Directory.Move(betaLegacy.Dir, betaNewerDir);
+            List<BackupInfo> betaMigrated = m.ListBackups("Beta");
+            Check(betaMigrated.Count == 1 && betaMigrated[0].IsLatest &&
+                  betaMigrated[0].Stamp == betaLegacy.Stamp &&
+                  File.ReadAllText(Path.Combine(betaMigrated[0].Dir, "saves", "slot1", "save.dat")) != "beta-older" &&
+                  !Directory.Exists(betaOlderDir) &&
+                  Directory.GetDirectories(SaveBackups.ProfileRoot(cfg.BackupDir, "Beta")).Length == 1,
+                "legacy snapshots migrate to one clean rolling latest");
+
             AppConfig cloudCfg = new AppConfig();
             Check(!cloudCfg.CloudEnabled && !CloudSync.IsSignedIn(cloudCfg),
                 "cloud sync is off and signed out by default");
@@ -807,6 +823,19 @@ namespace SaveDeck
                   !File.Exists(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha",
                       "latest", "saves", "slot1", "extra.dat")),
                 "folder mirror drops files that disappeared from the rolling snapshot");
+
+            // Cloud matching is by rolling name, not content stamp: a cloud copy made from
+            // an older "latest" must still be found (and deleted) after "latest" updates,
+            // otherwise the deleted backup resurrects from Drive.
+            BackupInfo cloudMatchA = new BackupInfo();
+            cloudMatchA.Profile = "Alpha"; cloudMatchA.CloudName = "latest"; cloudMatchA.Stamp = "1:10:100";
+            BackupInfo cloudMatchB = new BackupInfo();
+            cloudMatchB.Profile = "Alpha"; cloudMatchB.CloudName = "latest"; cloudMatchB.Stamp = "2:20:200";
+            BackupInfo cloudMatchC = new BackupInfo();
+            cloudMatchC.Profile = "Beta"; cloudMatchC.CloudName = "latest"; cloudMatchC.Stamp = "1:10:100";
+            Check(CloudSync.SameCloudSnapshot(cloudMatchA, cloudMatchB) &&
+                  !CloudSync.SameCloudSnapshot(cloudMatchA, cloudMatchC),
+                "cloud copies match by profile + rolling snapshot name, not by stamp");
 
             for (int i = 1; i <= 3; i++)
             {
@@ -900,6 +929,22 @@ namespace SaveDeck
             m.DeleteBackup(cloudOnlyInfo);
             Check(!Directory.Exists(snapOnlyMirror),
                 "deleting a cloud-only backup removes the cloud copy");
+
+            // Permanent delete even when the cloud copy is stale: "latest" was updated
+            // after the mirror copy was made (stamps differ) — deleting must still remove
+            // the cloud copy so the backup can never come back.
+            BackupInfo betaCloud = m.BackupProfile("Beta", "manual", null);
+            CloudSync.UploadSnapshotLocal(cfg, betaCloud, null);
+            string betaMirrorDir = Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "Beta", "latest");
+            Write(Path.Combine(profiles, "Beta", id, "saves", "slot1", "save.dat"), "beta-after-mirror");
+            BackupInfo betaUpdated = m.BackupProfile("Beta", "manual", null);
+            Check(betaUpdated.Stamp != betaCloud.Stamp && Directory.Exists(betaMirrorDir),
+                "setup: cloud copy holds the older rolling content");
+            m.DeleteBackup(betaUpdated);
+            Check(!Directory.Exists(betaMirrorDir) &&
+                  CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
+                      { return b.Profile != "Beta"; }),
+                "deleting an updated backup permanently removes its stale cloud copy too");
 
             // Delete-all for a profile: every local + cloud copy goes, profile untouched.
             BackupInfo keep1 = m.BackupProfile("Alpha", "manual", null);

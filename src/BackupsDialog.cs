@@ -45,6 +45,7 @@ namespace SaveDeck
         private bool cloudFetchBusy;
         private bool userDisconnected;
         private bool operationBusy;
+        private volatile bool uploadAllBusy;
         private bool lastLiveGameRunning;
         private ToggleSwitch autoToggle;
         private ModernButton backupButton;
@@ -130,7 +131,7 @@ namespace SaveDeck
             cloudSignButton = MakeButton("", ButtonKind.Secondary, Theme.Cyan, 364, 124, 52);
             cloudSignButton.ShowGoogleIcon = true;
             cloudSignButton.AccessibleName = "Sign in to Google";
-            cloudUploadButton = MakeButton("Upload backups", ButtonKind.Ghost, Theme.Muted, 424, 124, 160);
+            cloudUploadButton = MakeButton("Upload all to cloud", ButtonKind.Ghost, Theme.Muted, 424, 124, 196);
             cloudSignButton.Click += delegate { CloudSignInOut(); };
             cloudUploadButton.Click += delegate { CloudUploadAll(); };
 
@@ -225,7 +226,7 @@ namespace SaveDeck
             tips.AutomaticDelay = 1200;
             tips.ReshowDelay = 300;
             tips.SetToolTip(cloudSignButton, "Connect Google Drive (click again to disconnect)");
-            tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive. Each profile keeps one rolling snapshot in Drive, updated in place.");
+            tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive in the background. Each profile keeps one rolling snapshot in Drive, updated in place.");
             tips.SetToolTip(backupButton, "Back up this profile now");
             tips.SetToolTip(restoreButton, "Restore the selected backup");
             tips.SetToolTip(deleteButton, "Permanently delete the selected backup (local + cloud) - a passcode is required. Select a profile to delete all of its backups.");
@@ -406,7 +407,7 @@ namespace SaveDeck
             try
             {
                 cloudAll = CloudFolderMode()
-                    ? CloudSync.ListCloudBackupsLocal(config)
+                    ? CloudSync.ListCloudBackupsLocal(config, manager.BackupRoot)
                     : (CloudConnected() ? (cloudBackupsCache ?? new List<BackupInfo>()) : new List<BackupInfo>());
             }
             catch { }
@@ -954,34 +955,75 @@ namespace SaveDeck
             });
         }
 
+        /// <summary>
+        /// Uploads every profile's rolling snapshot to Google Drive on a background thread.
+        /// No modal progress dialog: the status line reports progress and the app stays fully
+        /// usable while the upload runs; the button is disabled until it finishes.
+        /// </summary>
         private void CloudUploadAll()
         {
             bool folderMode = !string.IsNullOrEmpty(config.CloudDrivePath) && !CloudSync.IsSignedIn(config);
             if (!folderMode && !CloudSync.IsSignedIn(config)) return;
-            SetStatus("Uploading backups to Google Drive...", Theme.Cyan);
-            Exception error;
-            operationBusy = true;
-            int uploaded = ProgressDialog.Run<int>(this, "Uploading backups",
-                delegate(Action<string> report)
-                {
-                    return folderMode
-                        ? CloudSync.UploadAllLocal(config, manager.BackupRoot, report)
-                        : CloudSync.UploadAll(config, manager.BackupRoot, report);
-                }, out error);
-            operationBusy = false;
-            if (error != null)
+            if (uploadAllBusy || operationBusy) return;
+            uploadAllBusy = true;
+            operationBusy = true; // pauses live rebuilds (and destructive actions) without blocking the UI
+            if (cloudUploadButton != null) cloudUploadButton.Enabled = false;
+            SetStatus("Uploading all backups to Google Drive in the background - you can keep using the app...", Theme.Cyan);
+            string root = manager.BackupRoot;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                SetStatus("Upload failed: " + error.Message, Theme.Red);
-                ShowError("Upload failed", error);
-                return;
+                int uploaded = 0;
+                Exception error = null;
+                try
+                {
+                    uploaded = folderMode
+                        ? CloudSync.UploadAllLocal(config, root, ReportUploadProgress)
+                        : CloudSync.UploadAll(config, root, ReportUploadProgress);
+                }
+                catch (Exception ex) { error = ex; }
+
+                uploadAllBusy = false;
+                if (IsDisposed) return;
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        if (IsDisposed) return;
+                        operationBusy = false;
+                        try { config.Save(AppPaths.ConfigFile); } catch { }
+                        cloudBackupsCache = null; // uploads changed the cloud; refetch its listing
+                        RefreshCloudUi();
+                        RefreshButtons();
+                        EnsureOAuthCloudList();
+                        RefreshTree();
+                        if (error != null)
+                        {
+                            SetStatus("Upload failed: " + error.Message, Theme.Red);
+                            ShowError("Upload failed", error);
+                        }
+                        else
+                        {
+                            SetStatus(uploaded == 0
+                                ? "✓ All backups are already in Google Drive."
+                                : "✓ Uploaded " + uploaded + " file(s) to Google Drive. Your backups are now in the cloud too.", Theme.Green);
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void ReportUploadProgress(string message)
+        {
+            if (IsDisposed || string.IsNullOrEmpty(message)) return;
+            try
+            {
+                BeginInvoke(new MethodInvoker(delegate
+                {
+                    if (!IsDisposed) SetStatus(message, Theme.Cyan);
+                }));
             }
-            config.Save(AppPaths.ConfigFile);
-            cloudBackupsCache = null; // uploads changed the cloud; refetch its listing
-            RefreshCloudUi();
-            EnsureOAuthCloudList();
-            SetStatus(uploaded == 0
-                ? "✓ All backups are already in Google Drive."
-                : "✓ Uploaded " + uploaded + " file(s) to Google Drive. Your backups are now in the cloud too.", Theme.Green);
+            catch { }
         }
 
         /// <summary>
@@ -1582,7 +1624,7 @@ namespace SaveDeck
                     : "Select a profile that still exists to back it up");
             if (cloudSignButton != null) cloudSignButton.Enabled = !running;
             if (cloudUploadButton != null)
-                cloudUploadButton.Enabled = (CloudSync.IsSignedIn(config) || !string.IsNullOrEmpty(config.CloudDrivePath)) && !running;
+                cloudUploadButton.Enabled = (CloudSync.IsSignedIn(config) || !string.IsNullOrEmpty(config.CloudDrivePath)) && !running && !uploadAllBusy;
             if (externalButton != null)
                 externalButton.Enabled = externalWanted && !running && !operationBusy;
             if (running && statusLabel != null)

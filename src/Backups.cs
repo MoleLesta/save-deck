@@ -464,6 +464,55 @@ namespace SaveDeck
             return removed;
         }
 
+        /// <summary>
+        /// One-time migration of a pre-rolling profile folder to the clean model: if there
+        /// is no "latest" yet, the newest legacy timestamped snapshot is promoted to
+        /// "latest" (its backup.ini stamp is preserved, so an unchanged save still skips
+        /// the next backup); every other legacy snapshot is deleted. Idempotent and cheap
+        /// once migrated. Never deletes the "before-restore" safety copy.
+        /// </summary>
+        public static void MigrateToRolling(string root, string profile)
+        {
+            try
+            {
+                string profileRoot = ProfileRoot(root, profile);
+                if (!Directory.Exists(profileRoot)) return;
+                RecoverRolling(profileRoot, LatestName);
+
+                List<BackupInfo> list = List(root, profile);
+                if (list.Count == 0) return;
+
+                bool hasLatest = false;
+                BackupInfo newestLegacy = null;
+                foreach (BackupInfo info in list)
+                {
+                    if (info.IsLatest) hasLatest = true;
+                    else if (!info.IsBeforeRestore && newestLegacy == null) newestLegacy = info;
+                }
+
+                if (!hasLatest && newestLegacy != null)
+                {
+                    string dest = Path.Combine(profileRoot, LatestName);
+                    if ((Directory.Exists(dest) && Read(dest) == null) || File.Exists(dest))
+                        FileUtil.DeleteTreeSafe(dest);
+                    if (!Directory.Exists(dest))
+                        Directory.Move(newestLegacy.Dir, dest);
+                }
+
+                foreach (BackupInfo info in list)
+                {
+                    if (IsRollingName(info.FolderName)) continue;
+                    if (newestLegacy != null &&
+                        string.Equals(info.FolderName, newestLegacy.FolderName,
+                            StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!Directory.Exists(info.Dir)) continue;
+                    if (!IsManagedSnapshot(root, info.Dir)) continue;
+                    try { FileUtil.DeleteTreeSafe(info.Dir); } catch { }
+                }
+            }
+            catch { }
+        }
+
         /// <summary>Removes abandoned .partial snapshot folders older than a day.</summary>
         private static void PruneStalePartials(string profileRoot)
         {

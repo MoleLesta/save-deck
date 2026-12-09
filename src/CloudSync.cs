@@ -470,12 +470,18 @@ namespace SaveDeck
             return copied;
         }
 
+        internal static void PruneLocalSnapshots(AppConfig cfg, string profile)
+        {
+            PruneLocalSnapshots(cfg, profile, false);
+        }
+
         /// <summary>
         /// Keeps the rolling snapshot folders ("latest" + "before-restore") per profile in
         /// the Drive folder mirror and deletes legacy timestamped ones. Before migration
-        /// (no rolling folder yet) the newest legacy folder is kept.
+        /// (no rolling folder anywhere yet) the newest legacy folder is kept; once the
+        /// profile has a local "latest", legacy mirror folders are deleted too.
         /// </summary>
-        internal static void PruneLocalSnapshots(AppConfig cfg, string profile)
+        internal static void PruneLocalSnapshots(AppConfig cfg, string profile, bool localHasLatest)
         {
             try
             {
@@ -483,7 +489,7 @@ namespace SaveDeck
                 string profDir = Path.Combine(cfg.CloudDrivePath, RootFolderName, SaveBackups.SafeName(profile));
                 if (!Directory.Exists(profDir)) return;
                 string[] dirs = Directory.GetDirectories(profDir);
-                bool hasRolling = false;
+                bool hasRolling = localHasLatest;
                 foreach (string d in dirs)
                     if (SaveBackups.IsRollingName(Path.GetFileName(d))) hasRolling = true;
                 string keepLegacy = null;
@@ -546,12 +552,23 @@ namespace SaveDeck
         /// </summary>
         public static List<BackupInfo> ListCloudBackups(AppConfig cfg)
         {
+            return ListCloudBackups(cfg, null);
+        }
+
+        /// <summary>
+        /// Lists cloud snapshots and manages the cloud copy of the rolling model: legacy
+        /// timestamped snapshot folders in Drive are permanently deleted for profiles that
+        /// already have a rolling "latest" (locally or in Drive), so Drive stays clean with
+        /// exactly one snapshot per profile. backupRoot may be null (no local knowledge).
+        /// </summary>
+        public static List<BackupInfo> ListCloudBackups(AppConfig cfg, string backupRoot)
+        {
             List<BackupInfo> result = new List<BackupInfo>();
             if (cfg == null) return result;
             try
             {
-                if (IsSignedIn(cfg)) return ListCloudBackupsOAuth(cfg);
-                if (!string.IsNullOrEmpty(cfg.CloudDrivePath)) return ListCloudBackupsLocal(cfg);
+                if (IsSignedIn(cfg)) return ListCloudBackupsOAuth(cfg, backupRoot, true);
+                if (!string.IsNullOrEmpty(cfg.CloudDrivePath)) return ListCloudBackupsLocal(cfg, backupRoot);
             }
             catch { }
             return result;
@@ -559,6 +576,11 @@ namespace SaveDeck
 
         /// <summary>Cloud snapshots visible in the local Drive-folder mirror (no network).</summary>
         public static List<BackupInfo> ListCloudBackupsLocal(AppConfig cfg)
+        {
+            return ListCloudBackupsLocal(cfg, null);
+        }
+
+        public static List<BackupInfo> ListCloudBackupsLocal(AppConfig cfg, string backupRoot)
         {
             List<BackupInfo> result = new List<BackupInfo>();
             if (cfg == null || string.IsNullOrEmpty(cfg.CloudDrivePath)) return result;
@@ -568,6 +590,16 @@ namespace SaveDeck
                 if (!Directory.Exists(root)) return result;
                 foreach (string profileDir in Directory.GetDirectories(root))
                 {
+                    // Manage the mirror: drop legacy timestamp folders once this profile
+                    // has a rolling "latest" (in the mirror or locally).
+                    string profileName = Path.GetFileName(profileDir);
+                    bool localLatest = false;
+                    if (!string.IsNullOrEmpty(backupRoot))
+                    {
+                        BackupInfo local = SaveBackups.Latest(backupRoot, profileName);
+                        localLatest = local != null && local.IsLatest;
+                    }
+                    PruneLocalSnapshots(cfg, profileName, localLatest);
                     foreach (string snapDir in Directory.GetDirectories(profileDir))
                     {
                         string snapName = Path.GetFileName(snapDir);
@@ -589,6 +621,11 @@ namespace SaveDeck
         }
 
         private static List<BackupInfo> ListCloudBackupsOAuth(AppConfig cfg)
+        {
+            return ListCloudBackupsOAuth(cfg, null, false);
+        }
+
+        private static List<BackupInfo> ListCloudBackupsOAuth(AppConfig cfg, string backupRoot, bool pruneLegacy)
         {
             List<BackupInfo> result = new List<BackupInfo>();
             string rootId = FindFolder(cfg, RootFolderName, "root");
@@ -627,7 +664,59 @@ namespace SaveDeck
                 }
             }
             SortCloudBackups(result);
+            if (pruneLegacy) result = PruneCloudLegacy(cfg, result, backupRoot);
             return result;
+        }
+
+        /// <summary>
+        /// Cloud cleanup for the rolling model: permanently deletes legacy timestamped
+        /// snapshot folders in Drive for every profile that has a rolling "latest"
+        /// (already in Drive, or locally ready to upload). Returns the cleaned listing.
+        /// Best effort — failures leave the listing untouched.
+        /// </summary>
+        private static List<BackupInfo> PruneCloudLegacy(AppConfig cfg, List<BackupInfo> result, string backupRoot)
+        {
+            try
+            {
+                HashSet<string> cleanProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> seenProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (BackupInfo info in result)
+                {
+                    string key = SaveBackups.SafeName(info.Profile);
+                    seenProfiles.Add(key);
+                    if (SaveBackups.IsRollingName(SnapshotNameOf(info))) cleanProfiles.Add(key);
+                }
+                if (!string.IsNullOrEmpty(backupRoot))
+                {
+                    foreach (string key in seenProfiles)
+                    {
+                        BackupInfo local = SaveBackups.Latest(backupRoot, key);
+                        if (local != null && local.IsLatest) cleanProfiles.Add(key);
+                    }
+                }
+                if (cleanProfiles.Count == 0) return result;
+
+                List<BackupInfo> kept = new List<BackupInfo>();
+                foreach (BackupInfo info in result)
+                {
+                    bool legacy = !SaveBackups.IsRollingName(SnapshotNameOf(info));
+                    if (legacy && cleanProfiles.Contains(SaveBackups.SafeName(info.Profile)) &&
+                        !string.IsNullOrEmpty(info.CloudId))
+                    {
+                        try
+                        {
+                            ApiRequest(cfg, "DELETE",
+                                "https://www.googleapis.com/drive/v3/files/" +
+                                Uri.EscapeDataString(info.CloudId), null, null);
+                        }
+                        catch { kept.Add(info); }
+                        continue;
+                    }
+                    kept.Add(info);
+                }
+                return kept;
+            }
+            catch { return result; }
         }
 
         private static void SortCloudBackups(List<BackupInfo> list)
@@ -761,16 +850,24 @@ namespace SaveDeck
             }
         }
 
-        private static bool SameCloudSnapshot(BackupInfo a, BackupInfo b)
+        // Internal (not private) so the matching rules are unit-tested directly.
+        internal static bool SameCloudSnapshot(BackupInfo a, BackupInfo b)
         {
             if (a == null || b == null) return false;
             if (!string.Equals(SaveBackups.SafeName(a.Profile), SaveBackups.SafeName(b.Profile),
                     StringComparison.OrdinalIgnoreCase)) return false;
-            if (!string.IsNullOrEmpty(a.Stamp) && !string.IsNullOrEmpty(b.Stamp))
-                return string.Equals(a.Stamp, b.Stamp, StringComparison.Ordinal);
+            // Name identity first: the rolling "latest"/"before-restore" keep one folder
+            // name while their content (stamp) changes with every backup. Matching by
+            // stamp alone would miss the cloud copy after an update and leave it in Drive
+            // to resurrect a deleted backup. Within a profile the folder name IS the
+            // snapshot identity (legacy timestamp names are unique per snapshot too).
             string an = SnapshotNameOf(a);
             string bn = SnapshotNameOf(b);
-            return an.Length > 0 && string.Equals(an, bn, StringComparison.OrdinalIgnoreCase);
+            if (an.Length > 0 && bn.Length > 0)
+                return string.Equals(an, bn, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(a.Stamp) && !string.IsNullOrEmpty(b.Stamp))
+                return string.Equals(a.Stamp, b.Stamp, StringComparison.Ordinal);
+            return false;
         }
 
         private static void PruneEmptyMirrorProfile(AppConfig cfg, string profile)

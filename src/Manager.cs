@@ -717,6 +717,9 @@ namespace SaveDeck
 
         public List<BackupInfo> ListBackups(string name)
         {
+            // Clean up pre-rolling profiles on first sight: newest legacy snapshot becomes
+            // "latest", the rest are deleted — one snapshot per profile, immediately.
+            SaveBackups.MigrateToRolling(BackupRoot, name);
             return SaveBackups.List(BackupRoot, name);
         }
 
@@ -840,7 +843,7 @@ namespace SaveDeck
         /// <summary>Snapshots held only in the cloud (Drive-folder mirror or OAuth Drive), newest first.</summary>
         public List<BackupInfo> ListCloudBackups()
         {
-            try { return CloudSync.ListCloudBackups(Config); }
+            try { return CloudSync.ListCloudBackups(Config, BackupRoot); }
             catch { return new List<BackupInfo>(); }
         }
 
