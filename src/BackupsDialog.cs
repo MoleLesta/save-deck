@@ -357,7 +357,7 @@ namespace SaveDeck
             // No Drive folder yet. With an OAuth client available this is the straight
             // browser sign-in below; otherwise open Google's sign-in page and watch for
             // the Drive folder to appear, then connect automatically.
-            if (!string.IsNullOrEmpty(config.CloudClientId) && !string.IsNullOrEmpty(config.CloudClientSecret))
+            if (CloudSync.HasOAuthClient(config))
             {
                 SetStatus("Waiting for Google sign-in in your browser...", Theme.Cyan);
                 Exception oauthError;
