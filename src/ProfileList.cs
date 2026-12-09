@@ -27,7 +27,7 @@ namespace SaveDeck
             ShowItemToolTips = true;
 
             ImageList spacer = new ImageList();
-            spacer.ImageSize = new Size(1, 42);
+            spacer.ImageSize = new Size(1, 56);
             SmallImageList = spacer;
         }
 
@@ -98,21 +98,24 @@ namespace SaveDeck
             if (isHover) back = Theme.Mix(back, Theme.SurfaceHover, 0.35f);
             if (selected) back = Theme.Mix(Theme.Card, Theme.Tint(Theme.Cyan, 255), 0.10f);
 
-            // Fill only this cell. Filling the whole row would erase the text that
-            // earlier columns already painted.
-            Rectangle fill = new Rectangle(e.Bounds.Left, row.Top, e.Bounds.Width, row.Height);
-            using (SolidBrush b = new SolidBrush(back)) g.FillRectangle(b, fill);
+            // Each row is an inset rounded card, painted once by the first column
+            // (later columns draw text only, over the same card background).
             if (e.ColumnIndex == 0 && row.X >= 0)
             {
+                Rectangle card = new Rectangle(row.X + 8, row.Y + 4,
+                    Math.Max(10, row.Width - 16), Math.Max(10, row.Height - 8));
+                Theme.FillRound(g, new SolidBrush(back), card, 12);
+                using (Pen p = new Pen(selected ? Theme.Tint(Theme.Cyan, 120) : Theme.BorderSoft))
+                    Theme.DrawRound(g, p, card, 12);
                 if (selected)
                 {
                     using (SolidBrush b = new SolidBrush(Theme.Tint(Theme.Cyan, 55)))
-                        g.FillRectangle(b, new Rectangle(row.X, row.Y, 3, row.Height));
+                        g.FillRectangle(b, new Rectangle(card.X + 4, card.Y + 6, 3, card.Height - 12));
                 }
                 else if (pi != null && pi.IsActive)
                 {
                     using (SolidBrush b = new SolidBrush(Theme.Tint(Theme.Green, 160)))
-                        g.FillRectangle(b, new Rectangle(row.X, row.Y, 3, row.Height));
+                        g.FillRectangle(b, new Rectangle(card.X + 4, card.Y + 6, 3, card.Height - 12));
                 }
             }
 
@@ -126,8 +129,8 @@ namespace SaveDeck
                 {
                     if (pi == null) break;
                     Color accent = Theme.NameColor(pi.Name);
-                    int d = 34;
-                    Rectangle av = new Rectangle(cell.X + 12, row.Y + (row.Height - d) / 2, d, d);
+                    int d = 40;
+                    Rectangle av = new Rectangle(cell.X + 20, row.Y + (row.Height - d) / 2, d, d);
                     using (LinearGradientBrush br = new LinearGradientBrush(av,
                         Theme.Mix(accent, Theme.Indigo, 0.3f), Theme.Mix(accent, Color.Black, 0.2f), 45f))
                         g.FillEllipse(br, av);

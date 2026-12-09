@@ -741,7 +741,7 @@ namespace SaveDeck
             ShowItemToolTips = true;
 
             ImageList spacer = new ImageList();
-            spacer.ImageSize = new Size(1, 32);
+            spacer.ImageSize = new Size(1, 44);
             SmallImageList = spacer;
         }
 
@@ -809,12 +809,18 @@ namespace SaveDeck
             if (isHover) back = Theme.Mix(back, Theme.SurfaceHover, 0.35f);
             if (selected) back = Theme.Mix(Theme.Card, Theme.Tint(Theme.Cyan, 255), 0.10f);
 
-            Rectangle fill = new Rectangle(e.Bounds.Left, row.Top, e.Bounds.Width, row.Height);
-            using (SolidBrush brush = new SolidBrush(back)) g.FillRectangle(brush, fill);
-            if (e.ColumnIndex == 0 && selected && row.X >= 0)
+            if (e.ColumnIndex == 0 && row.X >= 0)
             {
-                using (SolidBrush brush = new SolidBrush(Theme.Tint(Theme.Cyan, 55)))
-                    g.FillRectangle(brush, new Rectangle(row.X, row.Y, 3, row.Height));
+                Rectangle card = new Rectangle(row.X + 8, row.Y + 4,
+                    Math.Max(10, row.Width - 16), Math.Max(10, row.Height - 8));
+                Theme.FillRound(g, new SolidBrush(back), card, 10);
+                using (Pen p = new Pen(selected ? Theme.Tint(Theme.Cyan, 120) : Theme.BorderSoft))
+                    Theme.DrawRound(g, p, card, 10);
+                if (selected)
+                {
+                    using (SolidBrush brush = new SolidBrush(Theme.Tint(Theme.Cyan, 55)))
+                        g.FillRectangle(brush, new Rectangle(card.X + 4, card.Y + 6, 3, card.Height - 12));
+                }
             }
 
             Rectangle cell = e.Bounds;

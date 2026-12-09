@@ -252,6 +252,13 @@ namespace SaveDeck
             privateButton = MakeToolButton(top, "Make private", "Make private", 482, 66, 124, ButtonKind.Ghost, Theme.Violet);
             purgeButton = MakeToolButton(top, "Clean deleted", "Clean deleted", 612, 66, 116, ButtonKind.Ghost, Theme.Amber);
             purgeButton.Visible = false;
+            newButton.Glyph = "\uE710";
+            importButton.Glyph = "\uE8B7";
+            duplicateButton.Glyph = "\uE8C8";
+            renameButton.Glyph = "\uE70F";
+            deleteButton.Glyph = "\uE74D";
+            privateButton.Glyph = "\uE72E";
+            purgeButton.Glyph = "\uE74D";
 
             list = new ProfileListView();
             list.Dock = DockStyle.Fill;
