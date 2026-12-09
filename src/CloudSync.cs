@@ -42,8 +42,10 @@ namespace SaveDeck
     {
         public const string Scope = "https://www.googleapis.com/auth/drive.file";
         public const string RootFolderName = "SaveDeck Backups";
-        /// <summary>How many newest snapshots are kept per profile in Drive (older ones are deleted there).</summary>
-        public const int CloudKeep = 3;
+        /// <summary>Legacy timestamped snapshots kept per profile in Drive before migration.
+        /// Backups are rolling now: Drive holds the one "latest" snapshot per profile (always
+        /// updated in place) plus the single "before-restore" safety copy.</summary>
+        public const int CloudKeep = 1;
         // Developer-registered Desktop OAuth client, embedded so end users only click
         // the Google button and sign in in the browser. Fill these in before release;
         // per-user settings (if set) override them.
@@ -252,9 +254,54 @@ namespace SaveDeck
                     try { listing.SizeByName[fileName] = new FileInfo(file).Length; } catch { }
                 }
             }
+            PruneRemoteStaleFiles(cfg, snapId, info.Dir, 0);
             PruneRemoteSnapshots(cfg, profileId);
             try { cfg.Save(AppPaths.ConfigFile); } catch { }
             return uploaded;
+        }
+
+        /// <summary>
+        /// Deletes remote files/folders inside one snapshot folder that no longer exist
+        /// locally. The rolling "latest" is updated in place, so renamed/deleted save
+        /// files must not linger in Drive. Fresh listings are used (the upload cache
+        /// holds placeholder ids). Best effort: failures here never fail the upload.
+        /// </summary>
+        private static void PruneRemoteStaleFiles(AppConfig cfg, string remoteDirId, string localDir, int depth)
+        {
+            if (depth > 32) return;
+            try
+            {
+                FolderListing listing = LoadListing(cfg, remoteDirId,
+                    new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase));
+                HashSet<string> localNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!string.IsNullOrEmpty(localDir) && Directory.Exists(localDir))
+                {
+                    foreach (string f in Directory.GetFiles(localDir)) localNames.Add(Path.GetFileName(f));
+                    foreach (string d in Directory.GetDirectories(localDir)) localNames.Add(Path.GetFileName(d));
+                }
+                List<string> staleIds = new List<string>();
+                foreach (KeyValuePair<string, string> entry in listing.IdByName)
+                {
+                    if (localNames.Contains(entry.Key))
+                    {
+                        string mime;
+                        if (listing.MimeByName.TryGetValue(entry.Key, out mime) && mime == FolderMime)
+                            PruneRemoteStaleFiles(cfg, entry.Value, Path.Combine(localDir ?? "", entry.Key), depth + 1);
+                        continue;
+                    }
+                    staleIds.Add(entry.Value);
+                }
+                foreach (string id in staleIds)
+                {
+                    try
+                    {
+                        ApiRequest(cfg, "DELETE",
+                            "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(id), null, null);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         private const string FolderMime = "application/vnd.google-apps.folder";
@@ -312,8 +359,15 @@ namespace SaveDeck
                 {
                     return string.Compare(b[1], a[1], StringComparison.OrdinalIgnoreCase);
                 });
-                for (int i = CloudKeep; i < items.Count; i++)
+                // Rolling model: keep "latest" (+ "before-restore"), delete legacy folders.
+                // Before migration (no rolling folder yet) keep the newest legacy one.
+                bool hasRolling = false;
+                foreach (string[] item in items)
+                    if (SaveBackups.IsRollingName(item[1])) hasRolling = true;
+                for (int i = 0; i < items.Count; i++)
                 {
+                    if (SaveBackups.IsRollingName(items[i][1])) continue;
+                    if (!hasRolling && i == 0) continue;
                     try
                     {
                         ApiRequest(cfg, "DELETE",
@@ -388,11 +442,17 @@ namespace SaveDeck
 
             string destSnap = Path.Combine(cfg.CloudDrivePath, RootFolderName,
                 SaveBackups.SafeName(info.Profile), Path.GetFileName(info.Dir.TrimEnd('\\')));
-            if (File.Exists(Path.Combine(destSnap, SaveBackups.MetaName)))
+            string localStamp = ReadStamp(Path.Combine(info.Dir, SaveBackups.MetaName));
+            if (localStamp.Length > 0 && Directory.Exists(destSnap) &&
+                string.Equals(ReadStamp(Path.Combine(destSnap, SaveBackups.MetaName)), localStamp,
+                    StringComparison.Ordinal))
             {
                 PruneLocalSnapshots(cfg, info.Profile);
                 return 0;
             }
+            // First copy, or the rolling snapshot changed: replace the mirror copy wholesale
+            // so files that disappeared from the save do not linger in Drive.
+            if (Directory.Exists(destSnap)) FileUtil.DeleteTreeSafe(destSnap);
 
             int copied = 0;
             string[] files = Directory.GetFiles(info.Dir, "*", SearchOption.AllDirectories);
@@ -410,7 +470,11 @@ namespace SaveDeck
             return copied;
         }
 
-        /// <summary>Keeps only the newest CloudKeep snapshot folders per profile in the Drive folder mirror.</summary>
+        /// <summary>
+        /// Keeps the rolling snapshot folders ("latest" + "before-restore") per profile in
+        /// the Drive folder mirror and deletes legacy timestamped ones. Before migration
+        /// (no rolling folder yet) the newest legacy folder is kept.
+        /// </summary>
         internal static void PruneLocalSnapshots(AppConfig cfg, string profile)
         {
             try
@@ -419,11 +483,41 @@ namespace SaveDeck
                 string profDir = Path.Combine(cfg.CloudDrivePath, RootFolderName, SaveBackups.SafeName(profile));
                 if (!Directory.Exists(profDir)) return;
                 string[] dirs = Directory.GetDirectories(profDir);
-                Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < dirs.Length - CloudKeep; i++)
-                    FileUtil.DeleteTreeSafe(dirs[i]);
+                bool hasRolling = false;
+                foreach (string d in dirs)
+                    if (SaveBackups.IsRollingName(Path.GetFileName(d))) hasRolling = true;
+                string keepLegacy = null;
+                if (!hasRolling && dirs.Length > 0)
+                {
+                    Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                    keepLegacy = dirs[dirs.Length - 1]; // newest legacy understood by name order
+                }
+                foreach (string d in dirs)
+                {
+                    if (SaveBackups.IsRollingName(Path.GetFileName(d))) continue;
+                    if (keepLegacy != null && string.Equals(d, keepLegacy, StringComparison.OrdinalIgnoreCase)) continue;
+                    FileUtil.DeleteTreeSafe(d);
+                }
             }
             catch { }
+        }
+
+        /// <summary>Snapshots worth mirroring for one profile: the rolling "latest" (and the
+        /// "before-restore" safety copy when present); before migration, the newest legacy one.</summary>
+        private static List<BackupInfo> SelectSyncSnapshots(List<BackupInfo> all)
+        {
+            List<BackupInfo> selected = new List<BackupInfo>();
+            BackupInfo newestLegacy = null;
+            if (all != null)
+            {
+                foreach (BackupInfo info in all)
+                {
+                    if (info.IsLatest || info.IsBeforeRestore) selected.Add(info);
+                    else if (newestLegacy == null) newestLegacy = info;
+                }
+            }
+            if (selected.Count == 0 && newestLegacy != null) selected.Add(newestLegacy);
+            return selected;
         }
 
         /// <summary>Copies every managed local snapshot into the Drive folder mirror.</summary>
@@ -434,11 +528,8 @@ namespace SaveDeck
             int total = 0;
             foreach (string profile in SaveBackups.Profiles(backupRoot))
             {
-                int taken = 0;
-                foreach (BackupInfo info in SaveBackups.List(backupRoot, profile))
+                foreach (BackupInfo info in SelectSyncSnapshots(SaveBackups.List(backupRoot, profile)))
                 {
-                    if (taken >= CloudKeep) break;
-                    taken++;
                     if (progress != null) progress("Uploading " + profile + " backup from " + info.CreatedText + "...");
                     total += UploadSnapshotLocal(cfg, info, progress);
                 }
@@ -480,7 +571,8 @@ namespace SaveDeck
                     foreach (string snapDir in Directory.GetDirectories(profileDir))
                     {
                         string snapName = Path.GetFileName(snapDir);
-                        if (snapName.EndsWith(".partial", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (snapName.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) ||
+                            snapName.EndsWith(".__old", StringComparison.OrdinalIgnoreCase)) continue;
                         BackupInfo info = SaveBackups.Read(snapDir);
                         if (info == null) continue;
                         info.CloudOnly = true;
@@ -595,10 +687,12 @@ namespace SaveDeck
                 (string.IsNullOrEmpty(existing.Stamp) || string.IsNullOrEmpty(cloud.Stamp) ||
                  string.Equals(existing.Stamp, cloud.Stamp, StringComparison.Ordinal)))
                 return existing;
-            if (existing != null)
+            if (existing != null && !SaveBackups.IsRollingName(snapName))
             {
-                // Same folder name, different content (clock collision on another PC):
-                // import beside it under a -c1/-c2 name instead of overwriting.
+                // Same legacy folder name, different content (clock collision on another PC):
+                // import beside it under a -c1/-c2 name instead of overwriting. Rolling
+                // names ("latest"/"before-restore") are replaced in place below once the
+                // downloaded copy is verified — there is only ever one of each.
                 int suffix = 1;
                 while (SaveBackups.Read(final) != null || Directory.Exists(final))
                 {
@@ -648,6 +742,8 @@ namespace SaveDeck
                     !string.Equals(cloud.Stamp, imported.Stamp, StringComparison.Ordinal))
                     throw new CloudException("The downloaded backup does not match the cloud listing. Nothing was restored.");
 
+                // Verified: a rolling snapshot replaces the previous copy in place.
+                if (Directory.Exists(final)) FileUtil.DeleteTreeSafe(final);
                 Directory.Move(partial, final);
                 BackupInfo local = SaveBackups.Read(final);
                 if (local == null)
@@ -922,7 +1018,8 @@ namespace SaveDeck
                     foreach (string snapDir in Directory.GetDirectories(profileDir))
                     {
                         string snap = Path.GetFileName(snapDir);
-                        if (snap.StartsWith(".") || snap.EndsWith(".partial", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (snap.StartsWith(".") || snap.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) ||
+                            snap.EndsWith(".__old", StringComparison.OrdinalIgnoreCase)) continue;
                         map[profile + "\\" + snap] = snapDir;
                     }
                 }
@@ -948,12 +1045,21 @@ namespace SaveDeck
             return MapSnapshotDirs(SaveBackups.SnapshotsRoot(backupRoot)).Count;
         }
 
+        private static bool SameSnapshotStamp(string localDir, string mirrorDir)
+        {
+            string localStamp = ReadStamp(Path.Combine(localDir, SaveBackups.MetaName));
+            if (localStamp.Length == 0) return false;
+            return string.Equals(localStamp,
+                ReadStamp(Path.Combine(mirrorDir, SaveBackups.MetaName)), StringComparison.Ordinal);
+        }
+
         /// <summary>
         /// Reconciles the external mirror with the local managed backups, by snapshot
-        /// folder name: missing snapshots are copied (via a .partial folder, verified
-        /// by backup.ini, then moved into place), mirror-only snapshots (deleted
-        /// locally) are removed. Snapshot folders are immutable once created, so a
-        /// name match means identical content and no re-copy happens.
+        /// folder name + stamp: missing or changed snapshots are copied (via a .partial
+        /// folder, verified by backup.ini, then swapped in), mirror-only snapshots
+        /// (deleted locally) are removed. The rolling "latest" changes content under the
+        /// same folder name, so the stamp — not just the name — decides whether a copy
+        /// is already current.
         /// </summary>
         public static ExternalSyncResult SyncExternalMirror(AppConfig cfg, string backupRoot, Action<string> progress)
         {
@@ -969,7 +1075,9 @@ namespace SaveDeck
 
             foreach (KeyValuePair<string, string> entry in local)
             {
-                if (existing.ContainsKey(entry.Key)) continue;
+                string existingDir;
+                if (existing.TryGetValue(entry.Key, out existingDir) &&
+                    SameSnapshotStamp(entry.Value, existingDir)) continue;
                 string dest = Path.Combine(mirrorSnapshots, entry.Key);
                 string tmp = dest + ".partial";
                 try
@@ -984,6 +1092,8 @@ namespace SaveDeck
                         throw new CloudException("The backup \"" + entry.Key +
                             "\" could not be copied to the external drive (incomplete). Nothing else was changed.");
                     }
+                    // Verified copy ready: replace any older mirror copy of this snapshot.
+                    if (Directory.Exists(dest)) FileUtil.DeleteTreeSafe(dest);
                     Directory.Move(tmp, dest);
                     result.Copied++;
                 }
@@ -1186,7 +1296,7 @@ namespace SaveDeck
             });
         }
 
-        /// <summary>Uploads the newest CloudKeep snapshots per profile (skips ones already identical in Drive).</summary>
+        /// <summary>Uploads each profile's rolling snapshot(s) to Drive (skips ones already identical there).</summary>
         public static int UploadAll(AppConfig cfg, string backupRoot, Action<string> progress)
         {
             if (!IsSignedIn(cfg)) throw new CloudException("Not signed in to Google Drive.");
@@ -1195,11 +1305,8 @@ namespace SaveDeck
             Dictionary<string, FolderListing> listings = new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase);
             foreach (string profile in SaveBackups.Profiles(backupRoot))
             {
-                int taken = 0;
-                foreach (BackupInfo info in SaveBackups.List(backupRoot, profile))
+                foreach (BackupInfo info in SelectSyncSnapshots(SaveBackups.List(backupRoot, profile)))
                 {
-                    if (taken >= CloudKeep) break;
-                    taken++;
                     if (progress != null) progress("Uploading " + profile + " backup from " + info.CreatedText + "...");
                     total += UploadSnapshotInternal(cfg, info, progress, folders, listings);
                 }

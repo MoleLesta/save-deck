@@ -668,7 +668,15 @@ namespace SaveDeck
                 Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "alpha-run-" + i);
                 m.BackupProfile("Alpha", "manual", null);
             }
-            Check(m.ListBackups("Alpha").Count == 3, "retention keeps only the configured number");
+            Check(m.ListBackups("Alpha").Count == 1,
+                "rolling backups keep exactly one snapshot per profile");
+            Check(m.ListBackups("Alpha")[0].IsLatest &&
+                  Directory.GetDirectories(SaveBackups.ProfileRoot(cfg.BackupDir, "Alpha")).Length == 1,
+                "the single snapshot is the rolling latest folder");
+            Check(changedBackup.Backup.Dir == firstBackup.Dir,
+                "every backup updates the same rolling folder in place");
+            Check(File.ReadAllText(Path.Combine(firstBackup.Dir, "saves", "slot1", "save.dat")) == "alpha-run-4",
+                "the rolling snapshot holds the newest save");
 
             BackupInfo restorePoint = m.ListBackups("Alpha")[0];
             string targetContent = File.ReadAllText(Path.Combine(restorePoint.Dir, "saves", "slot1", "save.dat"));
@@ -780,6 +788,26 @@ namespace SaveDeck
             Check(CloudSync.UploadSnapshotLocal(mirrorCfg, mirrorInfo, null) == 0,
                 "folder mirror skips a snapshot already copied");
 
+            // Rolling update: same folder name, new content and a file that disappears.
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "mirror-v2");
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "extra.dat"), "extra");
+            BackupInfo mirrorUpdated = m.BackupProfile("Alpha", "manual", null);
+            Check(mirrorUpdated.Dir == mirrorInfo.Dir && mirrorUpdated.IsLatest,
+                "setup: the rolling folder is reused for the update");
+            Check(CloudSync.UploadSnapshotLocal(mirrorCfg, mirrorUpdated, null) > 0 &&
+                  File.Exists(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha",
+                      "latest", "saves", "slot1", "extra.dat")),
+                "folder mirror re-copies the rolling snapshot when it changes");
+            File.Delete(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "extra.dat"));
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "mirror-v3");
+            BackupInfo mirrorUpdated2 = m.BackupProfile("Alpha", "manual", null);
+            CloudSync.UploadSnapshotLocal(mirrorCfg, mirrorUpdated2, null);
+            Check(File.ReadAllText(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha",
+                    "latest", "saves", "slot1", "save.dat")) == "mirror-v3" &&
+                  !File.Exists(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha",
+                      "latest", "saves", "slot1", "extra.dat")),
+                "folder mirror drops files that disappeared from the rolling snapshot");
+
             for (int i = 1; i <= 3; i++)
             {
                 string fake = Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha",
@@ -788,9 +816,10 @@ namespace SaveDeck
                 File.WriteAllText(Path.Combine(fake, "backup.ini"), "fake");
             }
             CloudSync.PruneLocalSnapshots(mirrorCfg, "Alpha");
-            Check(Directory.GetDirectories(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha")).Length == 3 &&
+            Check(Directory.GetDirectories(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha")).Length == 1 &&
+                  Directory.Exists(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha", "latest")) &&
                   !Directory.Exists(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha", "20200101-000001-000")),
-                "cloud mirror keeps only the newest 3 snapshots");
+                "cloud mirror keeps only the rolling latest snapshot");
 
             // Restore from cloud (folder mirror): the cloud copy alone must be enough.
             cfg.CloudEnabled = true;
@@ -900,17 +929,33 @@ namespace SaveDeck
             cfg.ExternalMirrorPath = extMirror;
             Check(CloudSync.ExternalMirrorConnected(cfg, cfg.BackupDir),
                 "external mirror folder is recognised as connected");
+            Check(extSnap1.Dir == extSnap2.Dir && extSnap2.IsLatest,
+                "repeated backups update the same rolling latest folder");
             ExternalSyncResult sync1 = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
-            Check(sync1.Copied >= 2 && sync1.Total == CloudSync.CountLocalSnapshots(cfg.BackupDir) &&
+            Check(sync1.Copied == 1 && sync1.Total == CloudSync.CountLocalSnapshots(cfg.BackupDir) &&
                   CloudSync.CountExternalSnapshots(cfg) == sync1.Total,
-                "external sync copies every local snapshot");
+                "external sync copies the single rolling snapshot");
             string extSnap1Name = Path.GetFileName(extSnap1.Dir.TrimEnd('\\'));
             Check(File.Exists(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "backup.ini")) &&
-                  File.Exists(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "saves", "slot1", "save.dat")),
+                  File.ReadAllText(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "saves", "slot1", "save.dat")) == "ext-v2",
                 "external copy contains the snapshot files");
             ExternalSyncResult sync2 = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
             Check(sync2.Copied == 0 && sync2.Removed == 0,
                 "external sync is idempotent when already up to date");
+            cfg.CloudEnabled = false; // no async Drive-folder mirror while creating the fixture
+            string extPathSaved = cfg.ExternalMirrorPath;
+            cfg.ExternalMirrorPath = ""; // ... and no async external sync either (would race the counts below)
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "ext-v3");
+            m.BackupProfile("Alpha", "manual", null);
+            cfg.ExternalMirrorPath = extPathSaved;
+            cfg.CloudEnabled = true;
+            ExternalSyncResult syncUpdate = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            Check(syncUpdate.Copied == 1 &&
+                  File.ReadAllText(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "saves", "slot1", "save.dat")) == "ext-v3",
+                "external sync re-copies the rolling snapshot when its content changes");
+            ExternalSyncResult syncAgain = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            Check(syncAgain.Copied == 0 && syncAgain.Removed == 0,
+                "external sync is idempotent after a rolling update");
             string staleDir = Path.Combine(extMirror, "snapshots", "Alpha", "19990101-000000-000");
             Directory.CreateDirectory(staleDir);
             File.WriteAllText(Path.Combine(staleDir, "backup.ini"), "stale");

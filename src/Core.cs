@@ -54,8 +54,9 @@ namespace SaveDeck
         public string ActiveProfile = "";
         /// <summary>Automatic isolated backups after play, before switches and before deletes.</summary>
         public bool BackupsEnabled = true;
-        /// <summary>How many snapshots to keep per profile.</summary>
-        public int BackupKeep = 10;
+        /// <summary>Legacy keep-count setting. Backups are rolling now (one "latest" snapshot
+        /// per profile, always updated in place), so this no longer controls retention.</summary>
+        public int BackupKeep = 1;
         /// <summary>Optional backup folder. Empty uses Documents\SaveDeck Save Backups.</summary>
         public string BackupDir = "";
         /// <summary>Optional Google Drive mirror of backups (off until signed in).</summary>

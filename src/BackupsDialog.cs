@@ -225,7 +225,7 @@ namespace SaveDeck
             tips.AutomaticDelay = 1200;
             tips.ReshowDelay = 300;
             tips.SetToolTip(cloudSignButton, "Connect Google Drive (click again to disconnect)");
-            tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive. Drive keeps only the newest 3 snapshots per profile.");
+            tips.SetToolTip(cloudUploadButton, "Upload all backups to Google Drive. Each profile keeps one rolling snapshot in Drive, updated in place.");
             tips.SetToolTip(backupButton, "Back up this profile now");
             tips.SetToolTip(restoreButton, "Restore the selected backup");
             tips.SetToolTip(deleteButton, "Permanently delete the selected backup (local + cloud) - a passcode is required. Select a profile to delete all of its backups.");
@@ -532,6 +532,10 @@ namespace SaveDeck
             all.AddRange(st.CloudOnlyBackups);
             all.Sort(delegate(BackupInfo a, BackupInfo b)
             {
+                // Rolling snapshots first: latest, then the safety copy, then legacy/cloud-only.
+                int rankA = a.IsLatest ? 0 : (a.IsBeforeRestore ? 1 : 2);
+                int rankB = b.IsLatest ? 0 : (b.IsBeforeRestore ? 1 : 2);
+                if (rankA != rankB) return rankA.CompareTo(rankB);
                 int byCreated = b.Created.CompareTo(a.Created);
                 if (byCreated != 0) return byCreated;
                 return string.Compare(SnapshotFolderName(b), SnapshotFolderName(a), StringComparison.OrdinalIgnoreCase);
@@ -1183,7 +1187,7 @@ namespace SaveDeck
             BackupRow row = new BackupRow();
             row.Status = st;
             row.Backup = b;
-            row.Title = b.CreatedText;
+            row.Title = b.DisplayTitle;
             row.Sub = b.SizeText + " • " + b.Files + (b.Files == 1 ? " file" : " files");
             if (b.CloudOnly) { row.Chip = "CLOUD ONLY"; row.ChipKind = 1; }
             else if (CloudFolderMode())
@@ -1491,7 +1495,7 @@ namespace SaveDeck
             ProfileStatus st = SelectedProfileStatus();
             if (b != null)
             {
-                detailTitle.Text = b.CreatedText;
+                detailTitle.Text = b.DisplayTitle;
                 detailInfo.Text = "\"" + profileName + "\"\r\n\r\n" +
                                   b.SizeText + "  •  " + b.Files + (b.Files == 1 ? " file" : " files") +
                                   "\r\n\r\nLocal status\r\n" +

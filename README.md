@@ -15,7 +15,9 @@ folder with the runner executable.
 
 - Separate profiles, instant switching
 - Clean imports and duplicates
-- Automatic backups outside the runner (`Documents\SaveDeck Save Backups`), restorable anytime
+- Automatic backups outside the runner (`Documents\SaveDeck Save Backups`), restorable anytime.
+  Each profile keeps one rolling snapshot that is updated in place with every backup — no
+  pile-up of old snapshots using space locally or in the cloud
 - Launch options: display mode, console preset, frame generation, FPS cap/counter, map mouse
 - Optional runner update checks (SHA-256 verified, rollback on failure)
 
@@ -26,7 +28,9 @@ Google Drive desktop folder automatically once Drive is signed in there
 (the button opens Google's download/sign-in page if needed and connects
 by itself when Drive appears). **Upload backups** sends existing ones.
 Backups that exist only in Drive are listed too — **Restore** offers **Local**
-or **Cloud**; choosing Cloud downloads it first, then restores it.
+or **Cloud**; choosing Cloud downloads it first, then restores it. Drive holds
+the same single rolling snapshot per profile, updated in place (plus one safety
+copy taken before a restore).
 **Delete backup** removes the local and cloud copies (a typed passcode is
 required); selecting a profile row deletes all of its backups everywhere.
 

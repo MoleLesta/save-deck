@@ -616,16 +616,29 @@ namespace SaveDeck
             get { return SaveBackups.ResolveRoot(Config.BackupDir, RunnerDir); }
         }
 
+        /// <summary>Legacy setting: backups are rolling now (one "latest" per profile), so the
+        /// old keep-count no longer applies. Kept for settings-file compatibility.</summary>
         public static int NormalizeBackupKeep(int value)
         {
-            if (value < 1) return SaveBackups.DefaultKeep;
-            if (value > 50) return 50;
-            return value;
+            return 1;
+        }
+
+        /// <summary>Queues cloud + external-drive sync of one refreshed snapshot (best effort,
+        /// background; the external sync is a no-op unless a mirror is set up and connected).</summary>
+        private void EnqueueBackupSyncs(BackupInfo info)
+        {
+            if (info == null) return;
+            if (Config.CloudEnabled && CloudSync.IsSignedIn(Config))
+                CloudSync.EnqueueUpload(Config, info);
+            else if (Config.CloudEnabled && !string.IsNullOrEmpty(Config.CloudDrivePath))
+                CloudSync.EnqueueLocalMirror(Config, info);
+            CloudSync.EnqueueExternalSync(Config, BackupRoot);
         }
 
         /// <summary>
-        /// Writes a snapshot of the profile's saves + storage outside the Runner folder and then
-        /// applies retention. The snapshot is a private copy even when the profile is linked.
+        /// Refreshes the profile's single rolling "latest" snapshot (outside the Runner
+        /// folder) in place and syncs it to the cloud/external mirror. The snapshot is a
+        /// private copy even when the profile is linked.
         /// </summary>
         public BackupInfo BackupProfile(string name, string kind, Action<string> progress)
         {
@@ -647,11 +660,7 @@ namespace SaveDeck
 
             BackupInfo info = SaveBackups.Create(BackupRoot, name, pi.TitleDir, TitleId, kind, progress);
             SaveBackups.ApplyRetention(BackupRoot, name, NormalizeBackupKeep(Config.BackupKeep));
-            if (Config.CloudEnabled && CloudSync.IsSignedIn(Config))
-                CloudSync.EnqueueUpload(Config, info);
-            else if (Config.CloudEnabled && !string.IsNullOrEmpty(Config.CloudDrivePath))
-                CloudSync.EnqueueLocalMirror(Config, info);
-            CloudSync.EnqueueExternalSync(Config, BackupRoot); // no-op unless a mirror is set up and connected
+            EnqueueBackupSyncs(info);
             return info;
         }
 
@@ -787,12 +796,33 @@ namespace SaveDeck
             if (pi.TitleDir == null)
                 throw new DirectoryNotFoundException("The profile has no " + TitleId + " save folder.");
 
-            // Never replace the current save without a restore point for it.
+            // Never replace the current save without a restore point for it. The safety copy
+            // is the single rolling "before-restore" snapshot — except when the snapshot
+            // being restored IS that safety copy (undoing the last restore), where the state
+            // being undone goes into "latest" instead, so nothing overwrites the source.
+            // When the current saves already match the snapshot, no safety copy is needed.
             if (pi.SaveReady)
             {
                 try
                 {
-                    SaveBackups.Create(BackupRoot, name, pi.TitleDir, TitleId, "before restore", progress);
+                    string currentStamp = SaveBackups.Fingerprint(pi.TitleDir);
+                    bool sameAsBackup = !string.IsNullOrEmpty(backup.Stamp) &&
+                        string.Equals(backup.Stamp, currentStamp, StringComparison.Ordinal);
+                    if (!sameAsBackup)
+                    {
+                        BackupInfo safety;
+                        if (backup.IsBeforeRestore)
+                        {
+                            safety = SaveBackups.Create(BackupRoot, name, pi.TitleDir, TitleId,
+                                "before restore", progress);
+                        }
+                        else
+                        {
+                            safety = SaveBackups.CreateNamed(BackupRoot, name, pi.TitleDir, TitleId,
+                                "before restore", progress, SaveBackups.BeforeRestoreName);
+                        }
+                        EnqueueBackupSyncs(safety);
+                    }
                 }
                 catch (Exception ex)
                 {

@@ -29,8 +29,41 @@ namespace SaveDeck
         public string CloudDir = "";
         /// <summary>Drive folder id of the snapshot (OAuth mode only).</summary>
         public string CloudId = "";
-        /// <summary>Snapshot folder name (timestamp), used to match local and cloud copies of one snapshot.</summary>
+        /// <summary>Snapshot folder name ("latest", "before-restore", or a legacy timestamp),
+        /// used to match local and cloud copies of one snapshot.</summary>
         public string CloudName = "";
+
+        /// <summary>Folder name of this snapshot, from its local dir, cloud dir, or cloud name.</summary>
+        public string FolderName
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(Dir)) return Path.GetFileName(Dir.TrimEnd('\\'));
+                if (!string.IsNullOrEmpty(CloudDir)) return Path.GetFileName(CloudDir.TrimEnd('\\'));
+                return CloudName ?? "";
+            }
+        }
+
+        public bool IsLatest
+        {
+            get { return string.Equals(FolderName, SaveBackups.LatestName, StringComparison.OrdinalIgnoreCase); }
+        }
+
+        public bool IsBeforeRestore
+        {
+            get { return string.Equals(FolderName, SaveBackups.BeforeRestoreName, StringComparison.OrdinalIgnoreCase); }
+        }
+
+        /// <summary>Human title for the rolling snapshots; legacy timestamped ones keep their date.</summary>
+        public string DisplayTitle
+        {
+            get
+            {
+                if (IsLatest) return "Latest backup - updated " + CreatedText;
+                if (IsBeforeRestore) return "Safety copy (before restore) - " + CreatedText;
+                return CreatedText;
+            }
+        }
 
         public string CreatedText
         {
@@ -80,7 +113,20 @@ namespace SaveDeck
         public const string LegacyFolderName = "CNF Save Backups";
         public const string SnapshotsName = "snapshots";
         public const string MetaName = "backup.ini";
-        public const int DefaultKeep = 10;
+        /// <summary>The one rolling snapshot per profile, updated in place by every backup.
+        /// Having a single snapshot keeps storage (local and cloud) from piling up.</summary>
+        public const string LatestName = "latest";
+        /// <summary>The single rolling safety copy taken before a restore replaces current saves.</summary>
+        public const string BeforeRestoreName = "before-restore";
+        /// <summary>Legacy timestamped snapshots are no longer kept; retained for callers that
+        /// still read it. The rolling model keeps one "latest" per profile.</summary>
+        public const int DefaultKeep = 1;
+
+        public static bool IsRollingName(string folder)
+        {
+            return string.Equals(folder, LatestName, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(folder, BeforeRestoreName, StringComparison.OrdinalIgnoreCase);
+        }
 
         /// <summary>Documents\SaveDeck Save Backups, or LocalAppData when Documents is unavailable.</summary>
         public static string DefaultRoot()
@@ -254,13 +300,29 @@ namespace SaveDeck
         }
 
         /// <summary>
-        /// Copies saves + storage into snapshots\&lt;profile&gt;\&lt;timestamp&gt;. The copy is built in a
-        /// .partial folder and only renamed once its metadata is written, so a half-written
-        /// snapshot is never listed or restored.
+        /// Updates the profile's single rolling "latest" snapshot in place. There is exactly
+        /// one main snapshot per profile; every backup refreshes it instead of adding another
+        /// timestamped folder, so local/cloud/external storage never piles up.
         /// </summary>
         public static BackupInfo Create(string root, string profile, string titleDir,
             string titleId, string kind, Action<string> progress)
         {
+            return CreateNamed(root, profile, titleDir, titleId, kind, progress, LatestName);
+        }
+
+        /// <summary>
+        /// Copies saves + storage into snapshots\&lt;profile&gt;\&lt;snapshotName&gt;. The copy is built
+        /// in a .partial folder and only swapped in once its metadata is written, so a
+        /// half-written snapshot is never listed or restored, and a failed update leaves the
+        /// previous rolling copy intact.
+        /// </summary>
+        public static BackupInfo CreateNamed(string root, string profile, string titleDir,
+            string titleId, string kind, Action<string> progress, string snapshotName)
+        {
+            if (string.IsNullOrEmpty(snapshotName)) snapshotName = LatestName;
+            foreach (char c in snapshotName)
+                if (!char.IsLetterOrDigit(c) && c != '-' && c != '_')
+                    throw new InvalidOperationException("Invalid snapshot name: " + snapshotName);
             if (string.IsNullOrEmpty(profile))
                 throw new InvalidOperationException("The profile name is missing.");
             if (string.IsNullOrEmpty(titleDir) || !Directory.Exists(titleDir))
@@ -280,21 +342,15 @@ namespace SaveDeck
             string profileRoot = ProfileRoot(root, profile);
             Directory.CreateDirectory(profileRoot);
             PruneStalePartials(profileRoot);
+            RecoverRolling(profileRoot, snapshotName);
 
             DateTime created = DateTime.Now;
-            string name = created.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
-            string final = Path.Combine(profileRoot, name);
+            string final = Path.Combine(profileRoot, snapshotName);
             string partial = final + ".partial";
-            int suffix = 2;
-            while (Directory.Exists(final) || Directory.Exists(partial) || File.Exists(final))
-            {
-                name = created.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) + "-" + suffix;
-                final = Path.Combine(profileRoot, name);
-                partial = final + ".partial";
-                suffix++;
-            }
+            string previous = final + ".__old";
 
             FileUtil.DeleteTreeSafe(partial);
+            FileUtil.DeleteTreeSafe(previous);
             long bytes = 0;
             try
             {
@@ -335,7 +391,33 @@ namespace SaveDeck
                 info.Complete = true;
 
                 WriteMeta(partial, info);
-                Directory.Move(partial, final);
+
+                // Swap the completed copy in over the previous rolling snapshot. The old
+                // copy is held at .__old until the new one is in place, so a crash or a
+                // failed move can always put the previous snapshot back.
+                bool hadFinal = Directory.Exists(final);
+                if (hadFinal) Directory.Move(final, previous);
+                try
+                {
+                    Directory.Move(partial, final);
+                }
+                catch
+                {
+                    try
+                    {
+                        if (hadFinal && Directory.Exists(previous) && !Directory.Exists(final))
+                            Directory.Move(previous, final);
+                    }
+                    catch { }
+                    throw;
+                }
+                if (hadFinal)
+                {
+                    try { FileUtil.DeleteTreeSafe(previous); } catch { }
+                }
+
+                if (string.Equals(snapshotName, LatestName, StringComparison.OrdinalIgnoreCase))
+                    PruneLegacySnapshots(root, profile); // migration: collapse old timestamped snapshots
                 return info;
             }
             catch
@@ -343,6 +425,43 @@ namespace SaveDeck
                 try { FileUtil.DeleteTreeSafe(partial); } catch { }
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Repairs a crash mid-swap of a rolling snapshot: if the swap died after the old
+        /// copy was set aside but before the new one moved in, the set-aside copy is the
+        /// last good snapshot and goes back. If both exist, the new copy already won and
+        /// the set-aside copy is stale.
+        /// </summary>
+        private static void RecoverRolling(string profileRoot, string snapshotName)
+        {
+            try
+            {
+                string final = Path.Combine(profileRoot, snapshotName);
+                string previous = final + ".__old";
+                if (!Directory.Exists(previous)) return;
+                if (!Directory.Exists(final)) Directory.Move(previous, final);
+                else FileUtil.DeleteTreeSafe(previous);
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Deletes every non-rolling (legacy timestamped) snapshot of a profile. Used for
+        /// the one-time migration to the rolling model and by retention afterwards (a
+        /// legacy folder can only reappear through an old cloud import).
+        /// </summary>
+        private static int PruneLegacySnapshots(string root, string profile)
+        {
+            int removed = 0;
+            foreach (BackupInfo info in List(root, profile))
+            {
+                if (IsRollingName(info.FolderName)) continue;
+                if (!IsManagedSnapshot(root, info.Dir)) continue;
+                try { FileUtil.DeleteTreeSafe(info.Dir); removed++; }
+                catch { }
+            }
+            return removed;
         }
 
         /// <summary>Removes abandoned .partial snapshot folders older than a day.</summary>
@@ -462,7 +581,8 @@ namespace SaveDeck
             foreach (string dir in dirs)
             {
                 string name = Path.GetFileName(dir);
-                if (name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".__old", StringComparison.OrdinalIgnoreCase)) continue;
                 BackupInfo info = Read(dir);
                 if (info == null) continue;
                 if (string.IsNullOrEmpty(info.Profile)) info.Profile = profile;
@@ -470,6 +590,9 @@ namespace SaveDeck
             }
             list.Sort(delegate(BackupInfo a, BackupInfo b)
             {
+                int rankA = RollingRank(a.FolderName);
+                int rankB = RollingRank(b.FolderName);
+                if (rankA != rankB) return rankA.CompareTo(rankB);
                 int byCreated = b.Created.CompareTo(a.Created);
                 if (byCreated != 0) return byCreated;
                 // Folder names are timestamps: a stable tiebreak even if the clock jumped.
@@ -478,9 +601,19 @@ namespace SaveDeck
             return list;
         }
 
+        private static int RollingRank(string folder)
+        {
+            if (string.Equals(folder, LatestName, StringComparison.OrdinalIgnoreCase)) return 0;
+            if (string.Equals(folder, BeforeRestoreName, StringComparison.OrdinalIgnoreCase)) return 1;
+            return 2;
+        }
+
+        /// <summary>The rolling "latest" snapshot, or (before migration) the newest legacy one.</summary>
         public static BackupInfo Latest(string root, string profile)
         {
             List<BackupInfo> list = List(root, profile);
+            foreach (BackupInfo info in list)
+                if (info.IsLatest) return info;
             return list.Count == 0 ? null : list[0];
         }
 
@@ -507,20 +640,15 @@ namespace SaveDeck
             return names;
         }
 
-        /// <summary>Deletes the oldest snapshots for one profile, keeping the newest "keep".</summary>
+        /// <summary>
+        /// Rolling retention: a profile keeps exactly one "latest" snapshot (plus the single
+        /// "before-restore" safety copy). Every legacy timestamped snapshot is removed, which
+        /// also collapses pre-upgrade backup folders on first use. The keep argument is
+        /// ignored now and remains only so existing call sites keep compiling.
+        /// </summary>
         public static int ApplyRetention(string root, string profile, int keep)
         {
-            if (keep < 1) keep = 1;
-            List<BackupInfo> list = List(root, profile);
-            int removed = 0;
-            for (int i = keep; i < list.Count; i++)
-            {
-                BackupInfo info = list[i];
-                if (!IsManagedSnapshot(root, info.Dir)) continue;
-                try { FileUtil.DeleteTreeSafe(info.Dir); removed++; }
-                catch { }
-            }
-            return removed;
+            return PruneLegacySnapshots(root, profile);
         }
 
         /// <summary>
