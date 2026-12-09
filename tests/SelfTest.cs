@@ -806,6 +806,56 @@ namespace SaveDeck
                   !Directory.Exists(Path.Combine(mirrorCfg.CloudDrivePath, "SaveDeck Backups", "Alpha", "20200101-000001-000")),
                 "cloud mirror keeps only the newest 3 snapshots");
 
+            // Restore from cloud (folder mirror): the cloud copy alone must be enough.
+            cfg.CloudEnabled = true;
+            cfg.CloudDrivePath = mirrorCfg.CloudDrivePath;
+            string cloudSnapName = Path.GetFileName(mirrorInfo.Dir.TrimEnd('\\'));
+            List<BackupInfo> cloudList = m.ListCloudBackups();
+            Check(cloudList.Exists(delegate(BackupInfo b)
+                { return b.CloudOnly && b.Profile == "Alpha" && b.CloudName == cloudSnapName; }),
+                "cloud listing finds the mirrored snapshot as cloud-held");
+            BackupInfo cloudInfo = cloudList.Find(delegate(BackupInfo b) { return b.CloudName == cloudSnapName; });
+            string cloudSaveContent = File.ReadAllText(Path.Combine(cloudInfo.CloudDir, "saves", "slot1", "save.dat"));
+            string cloudSettingsPath = Path.Combine(cloudInfo.CloudDir, "settings.ini");
+            string cloudSettingsContent = File.Exists(cloudSettingsPath) ? File.ReadAllText(cloudSettingsPath) : null;
+
+            FileUtil.DeleteTreeSafe(mirrorInfo.Dir); // the local copy goes away: cloud-only now
+            Check(m.ListBackups("Alpha").TrueForAll(delegate(BackupInfo b)
+                { return Path.GetFileName(b.Dir.TrimEnd('\\')) != cloudSnapName; }),
+                "local copy of the mirrored snapshot is gone");
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "before-cloud-restore");
+            Write(Path.Combine(profiles, "Alpha", id, "settings.ini"), "keep-me");
+            RestoreResult cloudRestored = m.RestoreFromCloud("Alpha", cloudInfo, null);
+            Check(File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == cloudSaveContent &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "settings.ini")) == "keep-me" &&
+                  !cloudRestored.SettingsRestored,
+                "restore-from-cloud replaced the saves and kept the existing settings.ini");
+            BackupInfo imported = m.ListBackups("Alpha").Find(delegate(BackupInfo b)
+                { return !string.IsNullOrEmpty(cloudInfo.Stamp) && b.Stamp == cloudInfo.Stamp; });
+            Check(imported != null && Directory.Exists(imported.Dir),
+                "restore-from-cloud imported the snapshot into the local backups first");
+            string importedDir = imported.Dir;
+            BackupInfo importedAgain = CloudSync.ImportCloudSnapshot(cfg, cfg.BackupDir, cloudInfo, null);
+            Check(importedAgain.Dir == importedDir &&
+                  !Directory.Exists(Path.Combine(SaveBackups.ProfileRoot(cfg.BackupDir, "Alpha"), cloudSnapName + "-c2")),
+                "importing the same cloud snapshot twice is idempotent");
+            Check(CloudSync.IsSafeNameSegment("20261209-100000-000") &&
+                  !CloudSync.IsSafeNameSegment("..\\evil") && !CloudSync.IsSafeNameSegment("") &&
+                  !CloudSync.IsSafeNameSegment("a/b"),
+                "cloud snapshot names are validated before import");
+
+            // Deleted profile recreated from the cloud copy alone.
+            FileUtil.DeleteTreeSafe(importedDir);
+            m.DeleteProfile("Alpha");
+            Check(!Directory.Exists(Path.Combine(profiles, "Alpha")), "profile deleted before cloud recreate");
+            RestoreResult cloudRecreated = m.RestoreFromCloud("Alpha", cloudInfo, null);
+            Check(cloudRecreated != null &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == cloudSaveContent,
+                "deleted profile recreated from its cloud backup");
+            Check(cloudSettingsContent == null ||
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "settings.ini")) == cloudSettingsContent,
+                "cloud-recreated profile gets its preserved settings.ini back");
+
             Console.WriteLine("Profile separation (no shared aliases)");
             string nameError;
             Check(!Manager.IsValidProfileName(".hidden", out nameError) &&

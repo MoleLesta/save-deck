@@ -579,6 +579,80 @@ namespace SaveDeck
             catch { }
         }
 
+        /// <summary>Result of a single-pass multi-predicate newest-file scan (see ScanNewestFiles).</summary>
+        public sealed class NewestFiles
+        {
+            public string[] Paths;
+            public DateTime[] Times;
+            public bool[] Found;
+        }
+
+        /// <summary>
+        /// Finds the newest file per predicate in ONE folder walk. Slot 0 always means
+        /// "any file" (its include entry is ignored); other slots use their predicate
+        /// (null also means any). Listing profiles previously walked the saves tree
+        /// three times per profile (any / story / player); this walks it once.
+        /// </summary>
+        public static NewestFiles ScanNewestFiles(string dir, Func<string, bool>[] includes)
+        {
+            int slots = includes == null || includes.Length == 0 ? 1 : includes.Length;
+            NewestFiles result = new NewestFiles();
+            result.Paths = new string[slots];
+            result.Times = new DateTime[slots];
+            result.Found = new bool[slots];
+            if (!Directory.Exists(dir)) return result;
+            HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            NewestMultiDir(dir, visited, includes, slots, result);
+            return result;
+        }
+
+        private static void NewestMultiDir(string src, HashSet<string> visited,
+            Func<string, bool>[] includes, int slots, NewestFiles result)
+        {
+            if (IsBrokenLink(src)) return;
+            string canon;
+            try { canon = Path.GetFullPath(src).TrimEnd('\\'); }
+            catch { return; }
+            if (!visited.Add(canon)) return;
+
+            try
+            {
+                foreach (string file in Directory.GetFiles(src))
+                {
+                    try
+                    {
+                        DateTime t = File.GetLastWriteTime(file);
+                        for (int i = 0; i < slots; i++)
+                        {
+                            Func<string, bool> include = includes == null || i >= includes.Length ? null : includes[i];
+                            if (i > 0 && include != null && !include(file)) continue;
+                            if (!result.Found[i] || t > result.Times[i])
+                            {
+                                result.Times[i] = t;
+                                result.Paths[i] = file;
+                                result.Found[i] = true;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                foreach (string child in Directory.GetDirectories(src))
+                {
+                    string real = child;
+                    if (Junction.IsJunction(child))
+                    {
+                        real = Junction.GetTarget(child);
+                        if (string.IsNullOrEmpty(real)) continue;
+                        if (!Path.IsPathRooted(real))
+                            real = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(child), real));
+                        if (!Directory.Exists(real)) continue;
+                    }
+                    NewestMultiDir(real, visited, includes, slots, result);
+                }
+            }
+            catch { }
+        }
+
         /// <summary>
         /// A junction/symlink whose target is missing. Windows reports Directory.Exists
         /// as true for these, so only the reparse target can tell them apart.
@@ -783,25 +857,18 @@ namespace SaveDeck
 
         public static bool GameIsRunning()
         {
-            Process[] all = Process.GetProcesses();
-            try
-            {
-                foreach (Process p in all)
-                {
-                    try
-                    {
-                        string n = p.ProcessName;
-                        if (string.Equals(n, "larp", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(n, "game_scarlett_master", StringComparison.OrdinalIgnoreCase))
-                            return true;
-                    }
-                    catch { }
-                }
-                return false;
-            }
+            // By-name lookup only touches matching processes instead of enumerating
+            // (and disposing) every process on the system on each UI poll/click.
+            return AnyProcessNamed("larp") || AnyProcessNamed("game_scarlett_master");
+        }
+
+        private static bool AnyProcessNamed(string processName)
+        {
+            Process[] matches = Process.GetProcessesByName(processName);
+            try { return matches.Length > 0; }
             finally
             {
-                foreach (Process p in all) { try { p.Dispose(); } catch { } }
+                foreach (Process p in matches) { try { p.Dispose(); } catch { } }
             }
         }
 

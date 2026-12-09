@@ -29,7 +29,14 @@ namespace SaveDeck
         private bool rebuildingTree;
         private System.Windows.Forms.Timer liveTimer;
         private string liveFingerprint = "";
+        private string cheapFingerprint = "";
+        private List<ProfileStatus> lastStatuses;
+        private Dictionary<string, ProfileStatus> lastStatusByName;
+        private DateTime lastGameCheck = DateTime.MinValue;
+        private bool cachedGameRunning;
         private string driveFolderAtOpen;
+        private List<BackupInfo> cloudBackupsCache;
+        private bool cloudFetchBusy;
         private bool userDisconnected;
         private bool operationBusy;
         private bool lastLiveGameRunning;
@@ -67,9 +74,9 @@ namespace SaveDeck
 
             BuildUi();
             SyncOptions();
-            RefreshCloudUi();
-            RefreshTree();
+            RefreshCloudUi(); // rebuilds the tree once (cheap fingerprint starts empty)
             RefreshButtons();
+            EnsureOAuthCloudList();
         }
 
         private void BuildUi()
@@ -185,7 +192,7 @@ namespace SaveDeck
             detailInfo.Font = Theme.Small;
             detailInfo.ForeColor = Theme.Muted;
             detailInfo.BackColor = Color.Transparent;
-            detailInfo.SetBounds(16, 52, 274, 196);
+            detailInfo.SetBounds(16, 52, 274, 202);
             detailInfo.Text = "Select a profile or a backup to see its details here.\r\n\r\nDouble-click a profile to expand its backups.";
             detailCard.Controls.Add(detailInfo);
 
@@ -256,6 +263,10 @@ namespace SaveDeck
             public bool Exists;
             public bool IsActive;
             public List<BackupInfo> Backups = new List<BackupInfo>();
+            /// <summary>Every snapshot the cloud holds for this profile (including ones also local).</summary>
+            public List<BackupInfo> CloudBackups = new List<BackupInfo>();
+            /// <summary>Cloud snapshots with no local copy yet — restorable by downloading first.</summary>
+            public List<BackupInfo> CloudOnlyBackups = new List<BackupInfo>();
             /// <summary>How many snapshots are confirmed in the Drive folder mirror (-1 = not checkable).</summary>
             public int Uploaded = -1;
 
@@ -286,6 +297,9 @@ namespace SaveDeck
             public int LocalKind;
             /// <summary>Cloud tone: 1 green (in Drive / signed in), 2 amber (pending / not connected), 3 faint.</summary>
             public int ChipKind;
+            /// <summary>Measured once at build time so painting never re-measures text.</summary>
+            public int ChipW;
+            public int LocalTextW;
         }
 
         private bool CloudConnected()
@@ -312,9 +326,11 @@ namespace SaveDeck
         private string CloudSummary(ProfileStatus st)
         {
             if (!CloudConnected()) return "Cloud: not connected";
+            if (st != null && st.Backups.Count == 0 && st.CloudBackups.Count > 0)
+                return "Cloud: ✓ " + st.CloudBackups.Count + " in Drive";
             if (CloudFolderMode())
             {
-                if (st.Backups.Count == 0) return "Cloud: -";
+                if (st.Backups.Count == 0) return "Cloud: —";
                 if (st.Uploaded >= st.Backups.Count) return "Cloud: ✓ all in Drive";
                 if (st.Uploaded <= 0) return "Cloud: not uploaded";
                 return "Cloud: " + st.Uploaded + "/" + st.Backups.Count + " in Drive";
@@ -327,20 +343,31 @@ namespace SaveDeck
         {
             if (!CloudConnected())
                 return "Not connected - this backup is stored on this PC only.\r\nClick the Google button above to connect Drive.";
+            if (single != null && single.CloudOnly)
+                return "☁ Cloud only - this snapshot is in Google Drive but not on this PC yet.\r\n" +
+                       "Restore downloads it into your local backups first, then restores it.";
             if (CloudFolderMode())
             {
                 if (single != null)
                     return BackupInCloud(single, st != null ? st.Name : profileName)
                         ? "✓ Uploaded to Google Drive."
                         : "✗ Not uploaded yet - press Upload backups above.";
-                if (st == null || st.Backups.Count == 0) return "No local backups to upload yet.";
+                if (st == null || (st.Backups.Count == 0 && st.CloudBackups.Count == 0)) return "No local backups to upload yet.";
+                if (st.Backups.Count == 0)
+                    return "✓ " + st.CloudBackups.Count + (st.CloudBackups.Count == 1 ? " cloud backup is" : " cloud backups are") +
+                           " in Google Drive, with no copy on this PC yet.\r\nSelect one below and press Restore to bring it back.";
                 if (st.Uploaded >= st.Backups.Count)
                     return "✓ All " + st.Backups.Count + (st.Backups.Count == 1 ? " backup is" : " backups are") +
                            " in Google Drive.";
                 return st.Uploaded + " of " + st.Backups.Count + " in Google Drive - press Upload backups above.";
             }
             string who = string.IsNullOrEmpty(config.CloudEmail) ? "signed in" : "signed in as " + config.CloudEmail;
-            return "✓ " + who + " - new backups upload automatically.\r\nPress Upload backups above to push everything now.";
+            string signedText = "✓ " + who + " - new backups upload automatically.\r\nPress Upload backups above to push everything now.";
+            if (st != null && st.CloudOnlyBackups.Count > 0)
+                signedText += "\r\n" + st.CloudOnlyBackups.Count + " cloud-only " +
+                              (st.CloudOnlyBackups.Count == 1 ? "backup is" : "backups are") +
+                              " listed below - Restore downloads " + (st.CloudOnlyBackups.Count == 1 ? "it" : "them") + " first.";
+            return signedText;
         }
 
         private List<ProfileStatus> BuildProfileStatuses()
@@ -349,42 +376,143 @@ namespace SaveDeck
             List<ProfileInfo> live = new List<ProfileInfo>();
             try { live = manager.ListProfiles(); } catch { }
 
+            // Cloud snapshots grouped by profile. Folder mode is a cheap local disk read;
+            // OAuth mode uses the background-fetched cache (no network on the UI thread).
+            List<BackupInfo> cloudAll = new List<BackupInfo>();
+            try
+            {
+                cloudAll = CloudFolderMode()
+                    ? CloudSync.ListCloudBackupsLocal(config)
+                    : (CloudConnected() ? (cloudBackupsCache ?? new List<BackupInfo>()) : new List<BackupInfo>());
+            }
+            catch { }
+            Dictionary<string, List<BackupInfo>> cloudByProfile =
+                new Dictionary<string, List<BackupInfo>>(StringComparer.OrdinalIgnoreCase);
+            foreach (BackupInfo info in cloudAll)
+            {
+                if (info == null || string.IsNullOrEmpty(info.Profile)) continue;
+                List<BackupInfo> bucket;
+                if (!cloudByProfile.TryGetValue(info.Profile, out bucket))
+                {
+                    bucket = new List<BackupInfo>();
+                    cloudByProfile[info.Profile] = bucket;
+                    string safe = SaveBackups.SafeName(info.Profile);
+                    if (!string.Equals(safe, info.Profile, StringComparison.OrdinalIgnoreCase) &&
+                        !cloudByProfile.ContainsKey(safe))
+                        cloudByProfile[safe] = bucket;
+                }
+                bucket.Add(info);
+            }
+
             List<string> names = new List<string>();
             foreach (ProfileInfo pi in live)
                 if (pi != null && !string.IsNullOrEmpty(pi.Name)) names.Add(pi.Name);
             if (!string.IsNullOrEmpty(profileName) &&
                 !names.Exists(delegate(string n) { return string.Equals(n, profileName, StringComparison.OrdinalIgnoreCase); }))
                 names.Insert(0, profileName);
-            foreach (string n in SaveBackups.Profiles(manager.BackupRoot))
-                if (!string.IsNullOrEmpty(n) &&
-                    !names.Exists(delegate(string x) { return string.Equals(x, n, StringComparison.OrdinalIgnoreCase); }))
-                    names.Add(n);
+            // Local backup-only profile names from folder names only (no meta parsing here;
+            // empty shells are filtered out below once their snapshots are listed).
+            try
+            {
+                string snapshotsRoot = SaveBackups.SnapshotsRoot(manager.BackupRoot);
+                if (Directory.Exists(snapshotsRoot))
+                {
+                    foreach (string dir in Directory.GetDirectories(snapshotsRoot))
+                    {
+                        string n = Path.GetFileName(dir);
+                        if (!string.IsNullOrEmpty(n) && n[0] != '.' &&
+                            !names.Exists(delegate(string x) { return string.Equals(x, n, StringComparison.OrdinalIgnoreCase); }))
+                            names.Add(n);
+                    }
+                }
+            }
+            catch { }
+            foreach (BackupInfo info in cloudAll)
+            {
+                if (info == null || string.IsNullOrEmpty(info.Profile)) continue;
+                if (!names.Exists(delegate(string x) { return string.Equals(x, info.Profile, StringComparison.OrdinalIgnoreCase); }))
+                    names.Add(info.Profile);
+            }
+
+            // One lookup from the list we already fetched — no per-name profile rescans.
+            Dictionary<string, ProfileInfo> liveByName = new Dictionary<string, ProfileInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (ProfileInfo pi in live)
+                if (pi != null && !string.IsNullOrEmpty(pi.Name)) liveByName[pi.Name] = pi;
 
             foreach (string name in names)
             {
                 ProfileStatus st = new ProfileStatus();
                 st.Name = name;
-                st.Exists = manager.HasProfile(name);
-                foreach (ProfileInfo pi in live)
+                ProfileInfo match;
+                if (liveByName.TryGetValue(name, out match))
                 {
-                    if (pi != null && pi.IsActive &&
-                        string.Equals(pi.Name, name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        st.IsActive = true;
-                        break;
-                    }
+                    st.Exists = true;
+                    st.IsActive = match.IsActive;
                 }
                 try { st.Backups = manager.ListBackups(name); } catch { st.Backups = new List<BackupInfo>(); }
                 if (st.Backups == null) st.Backups = new List<BackupInfo>();
+
+                List<BackupInfo> mine;
+                if (!cloudByProfile.TryGetValue(name, out mine))
+                    cloudByProfile.TryGetValue(SaveBackups.SafeName(name), out mine);
+                if (mine != null)
+                {
+                    st.CloudBackups = mine;
+                    foreach (BackupInfo cloudInfo in mine)
+                    {
+                        bool hasLocal = st.Backups.Exists(delegate(BackupInfo local)
+                            { return SameSnapshot(local, cloudInfo); });
+                        if (!hasLocal) st.CloudOnlyBackups.Add(cloudInfo);
+                    }
+                }
+
                 if (CloudFolderMode())
                 {
                     st.Uploaded = 0;
                     foreach (BackupInfo b in st.Backups)
                         if (BackupInCloud(b, name)) st.Uploaded++;
                 }
+                // Drop names that turned out to be empty shells (no profile, no snapshots anywhere).
+                if (!st.Exists && st.Backups.Count == 0 && st.CloudBackups.Count == 0) continue;
                 result.Add(st);
             }
             return result;
+        }
+
+        private static string SnapshotFolderName(BackupInfo b)
+        {
+            if (b == null) return "";
+            if (!string.IsNullOrEmpty(b.CloudName)) return b.CloudName;
+            if (!string.IsNullOrEmpty(b.CloudDir)) return Path.GetFileName(b.CloudDir.TrimEnd('\\'));
+            if (!string.IsNullOrEmpty(b.Dir)) return Path.GetFileName(b.Dir.TrimEnd('\\'));
+            return "";
+        }
+
+        /// <summary>True when a cloud snapshot and a local snapshot are copies of the same snapshot.</summary>
+        private static bool SameSnapshot(BackupInfo local, BackupInfo cloud)
+        {
+            if (local == null || cloud == null) return false;
+            if (!string.IsNullOrEmpty(local.Stamp) && !string.IsNullOrEmpty(cloud.Stamp))
+                return string.Equals(local.Stamp, cloud.Stamp, StringComparison.Ordinal);
+            string ln = SnapshotFolderName(local);
+            string cn = SnapshotFolderName(cloud);
+            return ln.Length > 0 && string.Equals(ln, cn, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>All snapshots shown under a profile (local + cloud-only), newest first.</summary>
+        private static List<BackupInfo> AllSnapshots(ProfileStatus st)
+        {
+            List<BackupInfo> all = new List<BackupInfo>();
+            if (st == null) return all;
+            all.AddRange(st.Backups);
+            all.AddRange(st.CloudOnlyBackups);
+            all.Sort(delegate(BackupInfo a, BackupInfo b)
+            {
+                int byCreated = b.Created.CompareTo(a.Created);
+                if (byCreated != 0) return byCreated;
+                return string.Compare(SnapshotFolderName(b), SnapshotFolderName(a), StringComparison.OrdinalIgnoreCase);
+            });
+            return all;
         }
 
         private ProfileStatus SelectedProfileStatus()
@@ -402,7 +530,8 @@ namespace SaveDeck
                 subtitleLabel.ForeColor = Theme.Muted;
                 return;
             }
-            bool exists = manager.HasProfile(profileName);
+            ProfileStatus selected = SelectedProfileStatus();
+            bool exists = selected != null ? selected.Exists : ProfileExistsFromCache(profileName);
             if (exists)
             {
                 subtitleLabel.Text = "\"" + profileName +
@@ -429,7 +558,11 @@ namespace SaveDeck
             if (loading) return;
             config.BackupsEnabled = autoToggle.Checked;
             config.Save(AppPaths.ConfigFile);
-            RefreshTree();
+            // Label only — a full tree rebuild for this suffix is the old laggy path.
+            if (pathLabel != null)
+                pathLabel.Text = manager.BackupRoot + (config.BackupsEnabled ? "" : "  -  automatic backups off");
+            cheapFingerprint = CheapFingerprint();
+            if (lastStatuses != null) liveFingerprint = LiveFingerprint(lastStatuses);
 
             SetStatus(config.BackupsEnabled
                 ? "Automatic backups are on."
@@ -472,8 +605,11 @@ namespace SaveDeck
                 tips.SetToolTip(cloudSignButton, connected
                     ? "Google Drive connected ✓ — click to disconnect"
                     : "Connect Google Drive - sign in with one click");
-            // Row labels carry per-profile cloud state; rebuild so they stay truthful.
-            if (list != null && !rebuildingTree) RefreshTree();
+            // Row labels carry per-profile cloud state; rebuild only when the cheap
+            // filesystem fingerprint actually changed (the common case is unchanged).
+            if (list != null && !rebuildingTree &&
+                !string.Equals(CheapFingerprint(), cheapFingerprint, StringComparison.OrdinalIgnoreCase))
+                RefreshTree();
         }
 
         private void CloudSignInOut()
@@ -492,6 +628,7 @@ namespace SaveDeck
                 config.CloudEmail = "";
                 config.CloudFolderId = "";
                 config.CloudDrivePath = "";
+                cloudBackupsCache = null;
                 config.Save(AppPaths.ConfigFile);
                 RefreshCloudUi();
                 RefreshButtons();
@@ -605,10 +742,33 @@ namespace SaveDeck
                 return;
             }
             config.Save(AppPaths.ConfigFile);
+            cloudBackupsCache = null; // uploads changed the cloud; refetch its listing
             RefreshCloudUi();
+            EnsureOAuthCloudList();
             SetStatus(uploaded == 0
                 ? "✓ All backups are already in Google Drive."
                 : "✓ Uploaded " + uploaded + " file(s) to Google Drive. Your backups are now in the cloud too.", Theme.Green);
+        }
+
+        /// <summary>
+        /// OAuth cloud listings cost network calls, so they are fetched once in the
+        /// background (on dialog open and after an upload) and cached; folder mode
+        /// needs no fetch because BuildProfileStatuses reads the mirror folder directly.
+        /// </summary>
+        private void EnsureOAuthCloudList()
+        {
+            if (!CloudSync.IsSignedIn(config) || cloudFetchBusy || cloudBackupsCache != null) return;
+            cloudFetchBusy = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<BackupInfo> fetched = new List<BackupInfo>();
+                try { fetched = manager.ListCloudBackups(); } catch { }
+                cloudBackupsCache = fetched ?? new List<BackupInfo>();
+                cloudFetchBusy = false;
+                if (IsDisposed) return;
+                try { BeginInvoke(new MethodInvoker(delegate { if (!IsDisposed) RefreshTree(); })); }
+                catch { }
+            });
         }
 
                 /// <summary>
@@ -633,6 +793,9 @@ namespace SaveDeck
             string keepProfile = profileName;
 
             List<ProfileStatus> statuses = BuildProfileStatuses();
+            lastStatuses = statuses;
+            lastStatusByName = new Dictionary<string, ProfileStatus>(StringComparer.OrdinalIgnoreCase);
+            foreach (ProfileStatus st in statuses) lastStatusByName[st.Name] = st;
 
             if (!expansionInitialized)
             {
@@ -648,7 +811,7 @@ namespace SaveDeck
             }
 
             int totalBackups = 0;
-            foreach (ProfileStatus st in statuses) totalBackups += st.Backups.Count;
+            foreach (ProfileStatus st in statuses) totalBackups += st.Backups.Count + st.CloudOnlyBackups.Count;
 
             List<BackupRow> rows = new List<BackupRow>();
             foreach (ProfileStatus st in statuses)
@@ -657,10 +820,7 @@ namespace SaveDeck
                     { return string.Equals(n, st.Name, StringComparison.OrdinalIgnoreCase); });
                 rows.Add(ProfileRow(st, expanded));
                 if (!expanded) continue;
-                if (st.Backups.Count == 0)
-                    rows.Add(PlaceholderRow(st));
-                else
-                    foreach (BackupInfo b in st.Backups) rows.Add(BackupListRow(b, st));
+                foreach (BackupRow child in ChildRowsFor(st)) rows.Add(child);
             }
             if (statuses.Count == 0)
             {
@@ -675,13 +835,7 @@ namespace SaveDeck
             try
             {
                 list.Items.Clear();
-                foreach (BackupRow row in rows)
-                {
-                    ListViewItem item = new ListViewItem("");
-                    item.Tag = row;
-                    item.ToolTipText = RowToolTip(row);
-                    list.Items.Add(item);
-                }
+                foreach (BackupRow row in rows) list.Items.Add(MakeItem(row));
             }
             finally
             {
@@ -693,6 +847,7 @@ namespace SaveDeck
                               " · " + totalBackups + (totalBackups == 1 ? " backup" : " backups");
             pathLabel.Text = manager.BackupRoot + (config.BackupsEnabled ? "" : "  -  automatic backups off");
             liveFingerprint = LiveFingerprint(statuses);
+            cheapFingerprint = CheapFingerprint();
 
             // Restore selection: same backup -> same profile's first backup (or its row
             // when the user had the profile row selected) -> first profile's first backup.
@@ -777,12 +932,19 @@ namespace SaveDeck
             if (!CloudConnected()) { row.Chip = "Cloud: not connected"; row.ChipKind = 2; }
             else if (CloudFolderMode())
             {
-                if (st.Backups.Count == 0) { row.Chip = "Cloud: —"; row.ChipKind = 3; }
+                if (st.Backups.Count == 0)
+                {
+                    if (st.CloudBackups.Count > 0) { row.Chip = "Cloud: ✓ " + st.CloudBackups.Count + " in Drive"; row.ChipKind = 1; }
+                    else { row.Chip = "Cloud: —"; row.ChipKind = 3; }
+                }
                 else if (st.Uploaded >= st.Backups.Count) { row.Chip = "Cloud: ✓ all in Drive"; row.ChipKind = 1; }
                 else if (st.Uploaded <= 0) { row.Chip = "Cloud: not uploaded"; row.ChipKind = 2; }
                 else { row.Chip = "Cloud: " + st.Uploaded + "/" + st.Backups.Count + " in Drive"; row.ChipKind = 2; }
             }
+            else if (st.Backups.Count == 0 && st.CloudBackups.Count > 0)
+            { row.Chip = "Cloud: ✓ " + st.CloudBackups.Count + " in Drive"; row.ChipKind = 1; }
             else { row.Chip = "Cloud: ✓ signed in"; row.ChipKind = 1; }
+            row.LocalTextW = TextRenderer.MeasureText(row.Sub, Theme.Small, new Size(600, 16), TextFormatFlags.NoPadding).Width;
             return row;
         }
 
@@ -793,11 +955,14 @@ namespace SaveDeck
             row.Backup = b;
             row.Title = b.CreatedText;
             row.Sub = b.SizeText + " • " + b.Files + (b.Files == 1 ? " file" : " files");
-            if (CloudFolderMode())
+            if (b.CloudOnly) { row.Chip = "CLOUD ONLY"; row.ChipKind = 1; }
+            else if (CloudFolderMode())
             {
                 if (BackupInCloud(b, st != null ? st.Name : b.Profile)) { row.Chip = "CLOUD ✓"; row.ChipKind = 1; }
                 else { row.Chip = "NOT IN CLOUD"; row.ChipKind = 2; }
             }
+            if (row.Chip.Length > 0)
+                row.ChipW = TextRenderer.MeasureText(row.Chip, Theme.SmallBold, new Size(600, 20), TextFormatFlags.NoPadding).Width + 18;
             return row;
         }
 
@@ -816,7 +981,9 @@ namespace SaveDeck
             if (row.Backup != null)
             {
                 string text = (row.Status != null ? "\"" + row.Status.Name + "\" · " : "") + row.Backup.Summary;
-                if (CloudFolderMode())
+                if (row.Backup.CloudOnly)
+                    text += " · in Google Drive only — Restore downloads it first";
+                else if (CloudFolderMode())
                     text += BackupInCloud(row.Backup, row.Status != null ? row.Status.Name : row.Backup.Profile)
                         ? " · in Google Drive ✓" : " · not in Google Drive yet";
                 return text;
@@ -834,14 +1001,113 @@ namespace SaveDeck
             expandedProfiles.Add(name);
         }
 
+        private ListViewItem MakeItem(BackupRow row)
+        {
+            ListViewItem item = new ListViewItem("");
+            item.Tag = row;
+            item.ToolTipText = RowToolTip(row);
+            return item;
+        }
+
+        /// <summary>Snapshot rows under a profile header, from the last full build (no disk rescan).</summary>
+        private List<BackupRow> ChildRowsFor(ProfileStatus st)
+        {
+            List<BackupRow> rows = new List<BackupRow>();
+            if (st == null) return rows;
+            List<BackupInfo> all = AllSnapshots(st);
+            if (all.Count == 0)
+                rows.Add(PlaceholderRow(st));
+            else
+                foreach (BackupInfo b in all) rows.Add(BackupListRow(b, st));
+            return rows;
+        }
+
+        /// <summary>
+        /// Expand/collapse by inserting/removing just this profile's rows. The old path
+        /// rebuilt (and rescanned) the whole tree on every double-click.
+        /// </summary>
         private void ToggleProfile(string name)
         {
-            if (string.IsNullOrEmpty(name)) return;
+            if (string.IsNullOrEmpty(name) || list == null) return;
             int idx = expandedProfiles.FindIndex(delegate(string n)
                 { return string.Equals(n, name, StringComparison.OrdinalIgnoreCase); });
-            if (idx >= 0) expandedProfiles.RemoveAt(idx);
-            else expandedProfiles.Add(name);
-            RefreshTree();
+            bool expanding = idx < 0;
+            if (expanding) expandedProfiles.Add(name);
+            else expandedProfiles.RemoveAt(idx);
+
+            int profileIdx = -1;
+            for (int i = 0; i < list.Items.Count; i++)
+            {
+                BackupRow r = list.Items[i].Tag as BackupRow;
+                if (r != null && r.Backup == null && r.Status != null && !r.IsPlaceholder &&
+                    string.Equals(r.Status.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    profileIdx = i;
+                    break;
+                }
+            }
+            if (profileIdx < 0) { RefreshTree(); return; }
+
+            ListViewItem profileItem = list.Items[profileIdx];
+            BackupRow profileRow = profileItem.Tag as BackupRow;
+            if (profileRow != null) profileRow.Expanded = expanding;
+
+            rebuildingTree = true;
+            list.BeginUpdate();
+            try
+            {
+                if (expanding)
+                {
+                    ProfileStatus st = profileRow != null ? profileRow.Status : null;
+                    List<BackupRow> children = ChildRowsFor(st);
+                    for (int k = children.Count - 1; k >= 0; k--)
+                        list.Items.Insert(profileIdx + 1, MakeItem(children[k]));
+                }
+                else
+                {
+                    int j = profileIdx + 1;
+                    while (j < list.Items.Count)
+                    {
+                        BackupRow r = list.Items[j].Tag as BackupRow;
+                        if (r == null || r.Status == null ||
+                            !string.Equals(r.Status.Name, name, StringComparison.OrdinalIgnoreCase) ||
+                            (r.Backup == null && !r.IsPlaceholder)) break;
+                        list.Items.RemoveAt(j);
+                    }
+                    if (list.SelectedItems.Count == 0)
+                    {
+                        profileItem.Selected = true;
+                        profileItem.Focused = true;
+                    }
+                }
+            }
+            finally
+            {
+                list.EndUpdate();
+                rebuildingTree = false;
+            }
+            UpdateSubtitle();
+            RefreshButtons();
+        }
+
+        private bool ProfileExistsFromCache(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            ProfileStatus st;
+            if (lastStatusByName != null && lastStatusByName.TryGetValue(name, out st)) return st.Exists;
+            try { return manager.HasProfile(name); } catch { return false; }
+        }
+
+        /// <summary>Game-running state for polling/labels, cached briefly. Action guards call ProcessUtil directly.</summary>
+        private bool PolledGameRunning()
+        {
+            DateTime now = DateTime.Now;
+            if ((now - lastGameCheck).TotalMilliseconds > 1500)
+            {
+                lastGameCheck = now;
+                try { cachedGameRunning = ProcessUtil.GameIsRunning(); } catch { cachedGameRunning = false; }
+            }
+            return cachedGameRunning;
         }
 
         private BackupRow SelectedRow()
@@ -912,21 +1178,76 @@ namespace SaveDeck
                 }
             }
 
-            List<ProfileStatus> statuses = BuildProfileStatuses();
-            string fp = LiveFingerprint(statuses);
-            if (!string.Equals(fp, liveFingerprint, StringComparison.OrdinalIgnoreCase))
-            {
-                liveFingerprint = fp;
+            // Cheap filesystem fingerprint first: directory names + meta timestamps only.
+            // The old tick rebuilt every profile status (full save scans) every 4 seconds
+            // even when nothing had changed.
+            if (!string.Equals(CheapFingerprint(), cheapFingerprint, StringComparison.OrdinalIgnoreCase))
                 RefreshCloudUi();
-            }
+            if (CloudSync.IsSignedIn(config) && cloudBackupsCache == null && !cloudFetchBusy)
+                EnsureOAuthCloudList();
 
-            bool running = false;
-            try { running = ProcessUtil.GameIsRunning(); } catch { }
+            bool running = PolledGameRunning();
             if (running != lastLiveGameRunning)
             {
                 lastLiveGameRunning = running;
                 RefreshButtons();
             }
+        }
+
+        /// <summary>
+        /// Fast change detector: config cloud fields, snapshot folder names + backup.ini
+        /// timestamps, live profile folder names, the active-profile junction target, and
+        /// (folder mode) Drive mirror folder names. Stats only — no meta parsing, no save scans.
+        /// </summary>
+        private string CheapFingerprint()
+        {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            try
+            {
+                sb.Append(CloudSync.IsSignedIn(config) ? "S" : "-").Append("|");
+                sb.Append(config.CloudEmail ?? "").Append("|");
+                sb.Append(config.CloudDrivePath ?? "").Append("|");
+                sb.Append(config.BackupsEnabled ? "1" : "0");
+
+                AppendDirNames(sb, SaveBackups.SnapshotsRoot(manager.BackupRoot), true);
+                AppendDirNames(sb, manager.ProfilesDir, false);
+                try { sb.Append("|A:").Append(manager.ActiveProfile() ?? ""); } catch { }
+
+                if (CloudFolderMode())
+                    AppendDirNames(sb, Path.Combine(config.CloudDrivePath, CloudSync.RootFolderName), false);
+            }
+            catch { }
+            return sb.ToString();
+        }
+
+        private static void AppendDirNames(System.Text.StringBuilder sb, string root, bool withMetaTimes)
+        {
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return;
+            try
+            {
+                foreach (string profDir in Directory.GetDirectories(root))
+                {
+                    sb.Append("|").Append(Path.GetFileName(profDir));
+                    try
+                    {
+                        foreach (string snapDir in Directory.GetDirectories(profDir))
+                        {
+                            string snapName = Path.GetFileName(snapDir);
+                            if (snapName.EndsWith(".partial", StringComparison.OrdinalIgnoreCase)) continue;
+                            sb.Append(":").Append(snapName);
+                            if (!withMetaTimes) continue;
+                            try
+                            {
+                                sb.Append("@").Append(File.GetLastWriteTimeUtc(
+                                    Path.Combine(snapDir, SaveBackups.MetaName)).Ticks.ToString());
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         private void UpdateDetail()
@@ -939,6 +1260,10 @@ namespace SaveDeck
                 detailTitle.Text = b.CreatedText;
                 detailInfo.Text = "\"" + profileName + "\"\r\n\r\n" +
                                   b.SizeText + "  •  " + b.Files + (b.Files == 1 ? " file" : " files") +
+                                  "\r\n\r\nLocal status\r\n" +
+                                  (b.CloudOnly
+                                      ? "No copy on this PC yet - Restore downloads it from Google Drive first."
+                                      : "On this PC, in your managed backups folder.") +
                                   "\r\n\r\nCloud status\r\n" + CloudDetail(st, b);
                 return;
             }
@@ -949,7 +1274,9 @@ namespace SaveDeck
                 string localLine;
                 if (st.Backups.Count == 0)
                 {
-                    localLine = "No backups yet" + (st.Exists ? " — press Back up now to make the first one." : ".");
+                    localLine = st.CloudBackups.Count > 0
+                        ? "No backups on this PC yet - " + st.CloudBackups.Count + (st.CloudBackups.Count == 1 ? " backup is" : " backups are") + " in Google Drive below."
+                        : "No backups yet" + (st.Exists ? " — press Back up now to make the first one." : ".");
                 }
                 else
                 {
@@ -975,13 +1302,26 @@ namespace SaveDeck
         private void RefreshButtons()
         {
             UpdateDetail();
-            bool running = false;
-            try { running = ProcessUtil.GameIsRunning(); } catch { }
-            bool exists = !string.IsNullOrEmpty(profileName) && manager.HasProfile(profileName);
-            bool has = SelectedBackup() != null && !running;
+            bool running = PolledGameRunning();
+            bool exists = !string.IsNullOrEmpty(profileName) && ProfileExistsFromCache(profileName);
+            BackupInfo selectedBackup = SelectedBackup();
+            bool cloudOnlySelected = selectedBackup != null && selectedBackup.CloudOnly;
+            bool has = selectedBackup != null && !running;
             backupButton.Enabled = !running && exists;
             restoreButton.Enabled = has;
-            deleteButton.Enabled = has;
+            // Cloud-only snapshots live in Drive; Delete backup only ever removes local managed copies.
+            deleteButton.Enabled = has && !cloudOnlySelected;
+            if (tips != null && restoreButton != null)
+            {
+                if (cloudOnlySelected)
+                    tips.SetToolTip(restoreButton, "Download this cloud backup from Google Drive, then restore it");
+                else if (selectedBackup != null && FindCloudCounterpart(SelectedProfileStatus(), selectedBackup) != null)
+                    tips.SetToolTip(restoreButton, "Restore this backup - you will choose Local or Cloud");
+                else
+                    tips.SetToolTip(restoreButton, "Restore the selected backup");
+            }
+            if (tips != null && deleteButton != null && cloudOnlySelected)
+                tips.SetToolTip(deleteButton, "Cloud-only backups are deleted in Google Drive, not here");
             autoToggle.Enabled = !running;
             if (tips != null && backupButton != null)
                 tips.SetToolTip(backupButton, exists
@@ -1005,6 +1345,17 @@ namespace SaveDeck
         {
             BackupRow row = SelectedRow();
             return row != null ? row.Backup : null;
+        }
+
+        /// <summary>The cloud copy matching a local snapshot (or the snapshot itself when cloud-only).</summary>
+        private static BackupInfo FindCloudCounterpart(ProfileStatus st, BackupInfo b)
+        {
+            if (b == null) return null;
+            if (b.CloudOnly) return b;
+            if (st == null) return null;
+            foreach (BackupInfo c in st.CloudBackups)
+                if (SameSnapshot(b, c)) return c;
+            return null;
         }
 
         private void BackupNow()
@@ -1056,22 +1407,44 @@ namespace SaveDeck
                 return;
             }
 
-            bool exists = manager.HasProfile(profileName);
-            string text = "Restore this backup?\n\nProfile:\n" + profileName +
-                "\n\nSnapshot:\n" + backup.Summary + "\n" + backup.Dir +
-                (exists
-                    ? "\n\nThe current saves are copied to a new safety snapshot first, then replaced by this backup. Your current settings.ini is not changed."
-                    : "\n\nThis profile no longer exists. It will be recreated from the snapshot, including its preserved settings.ini.");
-            if (MessageBox.Show(this, text, "Restore save backup",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            ProfileStatus st = SelectedProfileStatus();
+            bool exists = ProfileExistsFromCache(profileName);
+            bool cloudOnly = backup.CloudOnly;
+            BackupInfo cloudCopy = FindCloudCounterpart(st, backup);
+            bool hasLocal = !cloudOnly;
+            bool hasCloud = cloudCopy != null;
 
-            SetStatus("Restoring \"" + profileName + "\"...", Theme.Cyan);
+            int choice; // 1 = local, 2 = cloud
+            if (hasCloud)
+            {
+                choice = RestoreSourceDialog.Show(this, profileName, backup, hasLocal, true, exists);
+                if (choice == 0) return;
+            }
+            else
+            {
+                string text = "Restore this backup?\n\nProfile:\n" + profileName +
+                    "\n\nSnapshot:\n" + backup.Summary + "\n" + backup.Dir +
+                    (exists
+                        ? "\n\nThe current saves are copied to a new safety snapshot first, then replaced by this backup. Your current settings.ini is not changed."
+                        : "\n\nThis profile no longer exists. It will be recreated from the snapshot, including its preserved settings.ini.");
+                if (MessageBox.Show(this, text, "Restore save backup",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                choice = 1;
+            }
+            bool fromCloud = choice == 2;
+
+            SetStatus(fromCloud
+                ? "Restoring \"" + profileName + "\" from Google Drive..."
+                : "Restoring \"" + profileName + "\"...", Theme.Cyan);
             Exception error;
-            RestoreResult result = ProgressDialog.Run<RestoreResult>(this, "Restoring save backup",
+            RestoreResult result = ProgressDialog.Run<RestoreResult>(this,
+                fromCloud ? "Restoring from Google Drive" : "Restoring save backup",
                 delegate(Action<string> report)
                 {
-                    return manager.RestoreBackup(profileName, backup, report);
+                    return fromCloud
+                        ? manager.RestoreFromCloud(profileName, cloudCopy, report)
+                        : manager.RestoreBackup(profileName, backup, report);
                 }, out error);
 
             RefreshTree();
@@ -1089,9 +1462,119 @@ namespace SaveDeck
             MessageBox.Show(this,
                 "Restored \"" + profileName + "\" from " + backup.CreatedText + ".\n\n" +
                 FileUtil.FormatBytes(result == null ? 0 : result.Bytes) + " copied. " +
+                (fromCloud ? "It was downloaded from Google Drive first. " : "") +
                 "The previous saves were kept as a new safety snapshot." +
                 (settingsBack ? "\nThe profile's preserved settings.ini was restored with it." : ""),
                 "Restore save backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        /// <summary>
+        /// The Local-or-Cloud choice proposed before every restore that has a cloud copy:
+        /// restoring from the cloud downloads that snapshot into the local backups first,
+        /// then runs the same guarded restore as a local snapshot.
+        /// </summary>
+        private sealed class RestoreSourceDialog : Form
+        {
+            private int choice;
+
+            public static int Show(IWin32Window owner, string profile, BackupInfo backup,
+                bool hasLocal, bool hasCloud, bool profileExists)
+            {
+                RestoreSourceDialog dialog = new RestoreSourceDialog(profile, backup, hasLocal, hasCloud, profileExists);
+                using (dialog)
+                {
+                    dialog.ShowDialog(owner);
+                    return dialog.choice;
+                }
+            }
+
+            private RestoreSourceDialog(string profile, BackupInfo backup, bool hasLocal, bool hasCloud, bool profileExists)
+            {
+                Text = "Restore this backup";
+                FormBorderStyle = FormBorderStyle.FixedDialog;
+                StartPosition = FormStartPosition.CenterParent;
+                MaximizeBox = false;
+                MinimizeBox = false;
+                ShowInTaskbar = false;
+                KeyPreview = true;
+                BackColor = Theme.Bg;
+                ForeColor = Theme.Text;
+                Font = Theme.Body;
+                ClientSize = new Size(480, 310);
+                DoubleBuffered = true;
+
+                Label title = new Label();
+                title.Text = backup != null && backup.CloudOnly ? "Restore from the cloud?" : "Restore from local or cloud?";
+                title.Font = Theme.H2;
+                title.ForeColor = Theme.Text;
+                title.BackColor = Color.Transparent;
+                title.SetBounds(24, 18, 432, 28);
+                Controls.Add(title);
+
+                Label body = new Label();
+                body.Font = Theme.Small;
+                body.ForeColor = Theme.Muted;
+                body.BackColor = Color.Transparent;
+                body.SetBounds(24, 52, 432, 128);
+                body.Text =
+                    "\"" + profile + "\"  •  " + (backup == null ? "" : backup.Summary) + "\r\n\r\n" +
+                    "Local copy:  " + (hasLocal ? "on this PC" : "none on this PC") + "\r\n" +
+                    "Cloud copy:  " + (hasCloud ? "in Google Drive" : "none in Google Drive") +
+                    (backup != null && backup.CloudOnly ? " only - it will be downloaded first" : "") + "\r\n\r\n" +
+                    (profileExists
+                        ? "Either way, your current saves are copied to a new safety snapshot first, then replaced. Your current settings.ini is not changed."
+                        : "This profile no longer exists. Either way it will be recreated from the snapshot, including its preserved settings.ini.");
+                Controls.Add(body);
+
+                ModernButton localButton = new ModernButton();
+                localButton.Text = "Restore from Local";
+                localButton.Kind = ButtonKind.Primary;
+                localButton.Accent = Theme.Cyan;
+                localButton.Font = Theme.SmallBold;
+                localButton.SetBounds(24, 192, 208, 44);
+                localButton.Enabled = hasLocal;
+                localButton.Click += delegate { choice = 1; Close(); };
+                Controls.Add(localButton);
+
+                ModernButton cloudButton = new ModernButton();
+                cloudButton.Text = "Restore from Cloud";
+                cloudButton.Kind = ButtonKind.Success;
+                cloudButton.Accent = Theme.Green;
+                cloudButton.Font = Theme.SmallBold;
+                cloudButton.SetBounds(248, 192, 208, 44);
+                cloudButton.Enabled = hasCloud;
+                cloudButton.Click += delegate { choice = 2; Close(); };
+                Controls.Add(cloudButton);
+
+                ModernButton cancelButton = new ModernButton();
+                cancelButton.Text = "Cancel";
+                cancelButton.Kind = ButtonKind.Secondary;
+                cancelButton.Accent = Theme.Muted;
+                cancelButton.Font = Theme.SmallBold;
+                cancelButton.SetBounds(346, 248, 110, 36);
+                cancelButton.Click += delegate { choice = 0; Close(); };
+                Controls.Add(cancelButton);
+
+                ActiveControl = (backup != null && backup.CloudOnly) ? (Control)cloudButton
+                    : (hasLocal ? (Control)localButton : (Control)cloudButton);
+
+                KeyDown += delegate(object sender, KeyEventArgs e)
+                {
+                    if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; choice = 0; Close(); }
+                };
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                using (LinearGradientBrush br = new LinearGradientBrush(
+                    new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height)),
+                    Theme.BgTop, Theme.Bg, 90f))
+                    e.Graphics.FillRectangle(br, ClientRectangle);
+                using (LinearGradientBrush strip = new LinearGradientBrush(
+                    new Rectangle(0, 0, Math.Max(1, Width), 4), Theme.Green, Theme.Cyan, 0f))
+                    e.Graphics.FillRectangle(strip, new Rectangle(0, 0, Width, 4));
+                base.OnPaint(e);
+            }
         }
 
         private void DeleteSelected()
@@ -1194,6 +1677,7 @@ namespace SaveDeck
     public sealed class BackupTreeListView : ListView
     {
         private int hover = -1;
+        private static readonly Font AvatarFont = new Font("Segoe UI Semibold", 10f, FontStyle.Bold);
 
         public BackupTreeListView()
         {
@@ -1231,11 +1715,44 @@ namespace SaveDeck
         {
             ListViewItem hit = GetItemAt(e.X, e.Y);
             int index = hit == null ? -1 : hit.Index;
-            if (index != hover) { hover = index; Invalidate(); }
+            if (index != hover)
+            {
+                int old = hover;
+                hover = index;
+                InvalidateRows(old, index);
+            }
             base.OnMouseMove(e);
         }
 
-        protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            int old = hover;
+            hover = -1;
+            InvalidateRows(old, -1);
+            base.OnMouseLeave(e);
+        }
+
+        /// <summary>Repaints only the two affected rows instead of the whole list on hover.</summary>
+        private void InvalidateRows(int a, int b)
+        {
+            int lo = int.MaxValue;
+            int hi = int.MinValue;
+            int[] indexes = new int[] { a, b };
+            foreach (int idx in indexes)
+            {
+                if (idx < 0 || idx >= Items.Count) continue;
+                try
+                {
+                    Rectangle r = Items[idx].Bounds;
+                    if (r.Height <= 0) continue;
+                    if (r.Top < lo) lo = r.Top;
+                    if (r.Bottom > hi) hi = r.Bottom;
+                }
+                catch { }
+            }
+            if (hi == int.MinValue) { Invalidate(); return; }
+            Invalidate(new Rectangle(0, lo, ClientSize.Width, hi - lo));
+        }
 
         protected override void OnDrawColumnHeader(DrawListViewColumnHeaderEventArgs e)
         {
@@ -1305,7 +1822,7 @@ namespace SaveDeck
                 if (selected) back = Theme.Mix(back, Theme.Tint(Theme.Cyan, 255), 0.10f);
             }
 
-            Theme.FillRound(g, new SolidBrush(back), card, isProfile ? 12 : 10);
+            Theme.FillRound(g, Theme.Brush(back), card, isProfile ? 12 : 10);
             using (Pen p = new Pen(selected ? Theme.Tint(Theme.Cyan, 120) : Theme.BorderSoft))
                 Theme.DrawRound(g, p, card, isProfile ? 12 : 10);
 
@@ -1328,13 +1845,13 @@ namespace SaveDeck
             int chipW = 0;
             if (!isProfile && !string.IsNullOrEmpty(rowData.Chip))
             {
-                Size chipText = TextRenderer.MeasureText(rowData.Chip, Theme.SmallBold, new Size(600, 20), TextFormatFlags.NoPadding);
-                chipW = chipText.Width + 18;
+                chipW = rowData.ChipW > 0 ? rowData.ChipW
+                    : TextRenderer.MeasureText(rowData.Chip, Theme.SmallBold, new Size(600, 20), TextFormatFlags.NoPadding).Width + 18;
                 Rectangle chip = new Rectangle(card.Right - chipW - 10, card.Y + (card.Height - 20) / 2, chipW, 20);
                 Color tone = rowData.ChipKind == 1 ? Theme.Green
                     : rowData.ChipKind == 2 ? Theme.Amber
                     : rowData.ChipKind == 3 ? Theme.Faint : Theme.Muted;
-                Theme.FillRound(g, new SolidBrush(Theme.Tint(tone, 26)), chip, 10);
+                Theme.FillRound(g, Theme.Brush(Theme.Tint(tone, 26)), chip, 10);
                 using (Pen p = new Pen(Theme.Tint(tone, 110))) Theme.DrawRound(g, p, chip, 10);
                 TextRenderer.DrawText(g, rowData.Chip, Theme.SmallBold, chip, tone,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
@@ -1360,9 +1877,8 @@ namespace SaveDeck
                     Theme.Mix(accent, Theme.Indigo, 0.3f), Theme.Mix(accent, Color.Black, 0.2f), 45f))
                     g.FillEllipse(br, av);
                 string initial = string.IsNullOrEmpty(name) ? "?" : name.Substring(0, 1).ToUpperInvariant();
-                using (Font f = new Font("Segoe UI Semibold", 10f, FontStyle.Bold))
-                    TextRenderer.DrawText(g, initial, f, av, Color.FromArgb(10, 16, 28),
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, initial, AvatarFont, av, Color.FromArgb(10, 16, 28),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
 
                 int textX = av.Right + 10;
                 if (textRight - textX > 30)
@@ -1406,7 +1922,8 @@ namespace SaveDeck
             string local = rowData.Sub ?? "";
             string cloud = rowData.Chip ?? "";
 
-            int localTextW = TextRenderer.MeasureText(local, Theme.Small, new Size(600, 16), TextFormatFlags.NoPadding).Width;
+            int localTextW = rowData.LocalTextW > 0 ? rowData.LocalTextW
+                : TextRenderer.MeasureText(local, Theme.Small, new Size(600, 16), TextFormatFlags.NoPadding).Width;
             int localW = Math.Min(localTextW + 14, Math.Max(60, (int)(available * 0.62)));
             DrawStatusSegment(g, x, y, localW, local, rowData.LocalKind);
 

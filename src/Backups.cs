@@ -23,6 +23,14 @@ namespace SaveDeck
         public bool Complete;
         /// <summary>The snapshot also preserved the profile's settings.ini (whole-profile treatment).</summary>
         public bool HasSettings;
+        /// <summary>True when this snapshot exists only in the cloud, not in the local managed root.</summary>
+        public bool CloudOnly;
+        /// <summary>Local Google Drive-folder mirror path of the snapshot (folder mode only).</summary>
+        public string CloudDir = "";
+        /// <summary>Drive folder id of the snapshot (OAuth mode only).</summary>
+        public string CloudId = "";
+        /// <summary>Snapshot folder name (timestamp), used to match local and cloud copies of one snapshot.</summary>
+        public string CloudName = "";
 
         public string CreatedText
         {
@@ -375,11 +383,24 @@ namespace SaveDeck
             string ini = Path.Combine(dir, MetaName);
             if (!File.Exists(ini)) return null;
 
+            try { return ParseMeta(File.ReadAllText(ini), dir); }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Parses backup.ini text into a BackupInfo. Shared by local snapshots and cloud
+        /// listings (where the folder may not exist locally at all). For a real local
+        /// folder the saves/storage presence check still applies.
+        /// </summary>
+        public static BackupInfo ParseMeta(string text, string dir)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+
             BackupInfo info = new BackupInfo();
-            info.Dir = dir;
+            info.Dir = dir ?? "";
             try
             {
-                foreach (string raw in File.ReadAllLines(ini))
+                foreach (string raw in text.Split(new string[] { "\r\n", "\n" }, StringSplitOptions.None))
                 {
                     string line = raw.Trim();
                     if (line.Length == 0 || line.StartsWith(";") || line.StartsWith("#") ||
@@ -417,12 +438,13 @@ namespace SaveDeck
             catch { return null; }
 
             if (info.Created == DateTime.MinValue) return null;
-            if (string.IsNullOrEmpty(info.Profile))
+            if (string.IsNullOrEmpty(info.Profile) && !string.IsNullOrEmpty(dir))
             {
                 string profileDir = Path.GetDirectoryName(dir);
                 if (!string.IsNullOrEmpty(profileDir)) info.Profile = Path.GetFileName(profileDir);
             }
-            if (!Directory.Exists(Path.Combine(dir, "saves")) &&
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) &&
+                !Directory.Exists(Path.Combine(dir, "saves")) &&
                 !Directory.Exists(Path.Combine(dir, "storage"))) return null;
             info.Complete = true;
             return info;

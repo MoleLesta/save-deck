@@ -90,7 +90,7 @@ namespace SaveDeck
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             Rectangle outer = new Rectangle(0, 0, Width - 1, Height - 1);
-            Theme.FillRound(g, new SolidBrush(Theme.Tint(Theme.Bg, 190)), outer, Height / 2);
+            Theme.FillRound(g, Theme.Brush(Theme.Tint(Theme.Bg, 190)), outer, Height / 2);
             using (Pen p = new Pen(Theme.BorderSoft)) Theme.DrawRound(g, p, outer, Height / 2);
 
             if (items.Length == 0) return;
@@ -111,7 +111,7 @@ namespace SaveDeck
                 }
                 else if (i == hovered && Enabled)
                 {
-                    Theme.FillRound(g, new SolidBrush(Theme.Tint(Theme.Text, 10)), seg, Height / 2);
+                    Theme.FillRound(g, Theme.Brush(Theme.Tint(Theme.Text, 10)), seg, Height / 2);
                 }
 
                 string label = items[i] ?? "";
@@ -262,7 +262,7 @@ namespace SaveDeck
 
             bool active = (popup != null || hover) && Enabled;
             Rectangle outer = new Rectangle(0, 0, Width - 1, Height - 1);
-            Theme.FillRound(g, new SolidBrush(Theme.Tint(Theme.Bg, 190)), outer, Height / 2);
+            Theme.FillRound(g, Theme.Brush(Theme.Tint(Theme.Bg, 190)), outer, Height / 2);
             using (Pen p = new Pen(active ? Theme.Tint(Accent, 160) : Theme.BorderSoft))
                 Theme.DrawRound(g, p, outer, Height / 2);
 
@@ -406,7 +406,7 @@ namespace SaveDeck
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
                 Rectangle outer = new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
-                Theme.FillRound(g, new SolidBrush(Theme.CardAlt), outer, radius);
+                Theme.FillRound(g, Theme.Brush(Theme.CardAlt), outer, radius);
                 using (Pen p = new Pen(Theme.Border)) Theme.DrawRound(g, p, outer, radius);
 
                 int itemRadius = (int)Math.Round(8f * scale);
@@ -425,7 +425,7 @@ namespace SaveDeck
                     }
                     else if (hot)
                     {
-                        Theme.FillRound(g, new SolidBrush(Theme.Tint(Theme.Text, 12)), r, itemRadius);
+                        Theme.FillRound(g, Theme.Brush(Theme.Tint(Theme.Text, 12)), r, itemRadius);
                     }
 
                     Font f = on ? Theme.BodyBold : Theme.Body;
@@ -518,7 +518,7 @@ namespace SaveDeck
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
             Color back = on ? Theme.Tint(Accent, Enabled ? 150 : 60) : Theme.Tint(Theme.Surface, 190);
-            Theme.FillRound(g, new SolidBrush(back), track, trackH / 2);
+            Theme.FillRound(g, Theme.Brush(back), track, trackH / 2);
             using (Pen p = new Pen(on ? Theme.Tint(Accent, Enabled ? 220 : 90) : Theme.Border))
                 Theme.DrawRound(g, p, track, trackH / 2);
 
@@ -587,7 +587,7 @@ namespace SaveDeck
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
-            Theme.FillRound(g, new SolidBrush(Theme.Surface), r, 9);
+            Theme.FillRound(g, Theme.Brush(Theme.Surface), r, 9);
             using (Pen p = new Pen(focused ? Theme.Tint(Theme.Cyan, 200) : Theme.Border, focused ? 1.6f : 1f))
                 Theme.DrawRound(g, p, r, 9);
 

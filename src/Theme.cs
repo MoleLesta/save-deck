@@ -1,5 +1,6 @@
 // SaveDeck - palette, fonts and drawing helpers.
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -55,6 +56,22 @@ namespace SaveDeck
             p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
             p.CloseFigure();
             return p;
+        }
+
+        // Shared solid brushes: painting used to allocate (and leak) a new SolidBrush
+        // per row/control on every repaint. These live for the app's lifetime.
+        private static readonly Dictionary<int, SolidBrush> brushCache = new Dictionary<int, SolidBrush>();
+
+        public static Brush Brush(Color color)
+        {
+            int key = color.ToArgb();
+            SolidBrush brush;
+            if (!brushCache.TryGetValue(key, out brush))
+            {
+                brush = new SolidBrush(color);
+                brushCache[key] = brush;
+            }
+            return brush;
         }
 
         public static void FillRound(Graphics g, Brush b, Rectangle r, int radius)

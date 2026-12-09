@@ -402,10 +402,131 @@ namespace SaveDeck
         public ProfileInfo GetProfile(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
-            List<ProfileInfo> all = ListProfiles();
-            foreach (ProfileInfo pi in all)
-                if (string.Equals(pi.Name, name, StringComparison.OrdinalIgnoreCase)) return pi;
-            return null;
+            string profilesDir = ProfilesDir;
+            if (!Directory.Exists(profilesDir)) return null;
+
+            string foundDir = null;
+            string exact = Path.Combine(profilesDir, name);
+            if (Directory.Exists(exact)) foundDir = exact;
+            else
+            {
+                try
+                {
+                    foreach (string d in Directory.GetDirectories(profilesDir))
+                    {
+                        if (string.Equals(Path.GetFileName(d), name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            foundDir = d;
+                            break;
+                        }
+                    }
+                }
+                catch { return null; }
+            }
+            if (foundDir == null) return null;
+            if (Path.GetFileName(foundDir).StartsWith("_deleted_", StringComparison.OrdinalIgnoreCase)) return null;
+
+            ProfileInfo pi = BuildProfileInfo(foundDir, ActiveProfile());
+
+            // Shared marking needs the other profiles' resolved paths (but not their file scans).
+            if (pi.TitleDir != null)
+            {
+                string myTitle = ResolvedOrNull(pi.TitleDir);
+                string mySaves = ResolvedOrNull(Path.Combine(pi.TitleDir, "saves"));
+                string myStorage = ResolvedOrNull(Path.Combine(pi.TitleDir, "storage"));
+                if (myTitle != null || mySaves != null || myStorage != null)
+                {
+                    try
+                    {
+                        foreach (string d in Directory.GetDirectories(profilesDir))
+                        {
+                            if (string.Equals(d.TrimEnd('\\'), foundDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) continue;
+                            string otherName = Path.GetFileName(d);
+                            if (otherName.StartsWith("_deleted_", StringComparison.OrdinalIgnoreCase)) continue;
+                            string otherTitle = ResolveTitleDir(d, TitleId);
+                            if (otherTitle == null) continue;
+                            if (!SamePath(myTitle, ResolvedOrNull(otherTitle)) &&
+                                !SamePath(mySaves, ResolvedOrNull(Path.Combine(otherTitle, "saves"))) &&
+                                !SamePath(myStorage, ResolvedOrNull(Path.Combine(otherTitle, "storage")))) continue;
+                            pi.SharedWith = otherName;
+                            break;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return pi;
+        }
+        /// <summary>
+        /// One profile's info, including the recursive newest-save scans.
+        /// GetProfile builds only the requested profile instead of scanning every folder.
+        /// </summary>
+        private ProfileInfo BuildProfileInfo(string d, string active)
+        {
+            string name = Path.GetFileName(d);
+
+            ProfileInfo pi = new ProfileInfo();
+            pi.Name = name;
+            pi.Dir = d;
+            string title = ResolveTitleDir(d, TitleId);
+            pi.TitleDir = title;
+            pi.HasTitle = title != null;
+
+            if (title != null)
+            {
+                string saves = Path.Combine(title, "saves");
+                string storage = Path.Combine(title, "storage");
+                pi.SavesBroken = FileUtil.IsBrokenLink(saves);
+                pi.StorageBroken = FileUtil.IsBrokenLink(storage);
+                pi.HasSaves = Directory.Exists(saves) && !pi.SavesBroken;
+                pi.HasStorage = Directory.Exists(storage) && !pi.StorageBroken;
+                pi.SavesHaveFiles = pi.HasSaves && FileUtil.ContainsFile(saves);
+                pi.StorageHaveFiles = pi.HasStorage && FileUtil.ContainsFile(storage);
+
+                // Show the newest real saves, not just the folder time. This makes it
+                // obvious when a session closed without writing story progress: a tiny
+                // Player write moves, but the SARC story save stays on the old date.
+                if (pi.SavesHaveFiles)
+                {
+                    // One walk for all three newest-save views (any / story / player).
+                    FileUtil.NewestFiles newest = FileUtil.ScanNewestFiles(saves,
+                        new Func<string, bool>[] { null, IsStorySaveFile, IsPlayerSaveFile });
+                    if (newest.Found[0])
+                    {
+                        pi.NewestSaveTime = newest.Times[0];
+                        DescribeSavePath(saves, newest.Paths[0], out pi.NewestSaveName, out pi.NewestSaveVersion);
+                    }
+                    if (newest.Found[1])
+                    {
+                        pi.NewestStoryTime = newest.Times[1];
+                        DescribeSavePath(saves, newest.Paths[1], out pi.NewestStoryName, out pi.NewestStoryVersion);
+                    }
+                    if (newest.Found[2])
+                    {
+                        pi.NewestPlayerTime = newest.Times[2];
+                        DescribeSavePath(saves, newest.Paths[2], out pi.NewestPlayerName, out pi.NewestPlayerVersion);
+                    }
+                }
+
+                // A profile made by another profile tool is often a shell of junctions.
+                // It is not a private copy: the game and that tool write to the same files.
+                pi.TitleLinked = Junction.IsJunction(title);
+                pi.SavesLinked = Junction.IsJunction(saves);
+                pi.StorageLinked = Junction.IsJunction(storage);
+                pi.LinkedTarget = FileUtil.LinkTarget(saves);
+                if (string.IsNullOrEmpty(pi.LinkedTarget)) pi.LinkedTarget = FileUtil.LinkTarget(storage);
+                if (string.IsNullOrEmpty(pi.LinkedTarget)) pi.LinkedTarget = FileUtil.LinkTarget(title);
+                if (pi.LinkedTarget == null) pi.LinkedTarget = "";
+            }
+
+            pi.IsActive = string.Equals(name, active, StringComparison.OrdinalIgnoreCase);
+            pi.IsBackup = name.StartsWith("_");
+            try
+            {
+                pi.Modified = pi.HasTitle ? Directory.GetLastWriteTime(title) : Directory.GetLastWriteTime(d);
+            }
+            catch { }
+            return pi;
         }
 
         private static bool SamePath(string a, string b)
@@ -781,6 +902,47 @@ namespace SaveDeck
             return result;
         }
 
+        /// <summary>Snapshots held only in the cloud (Drive-folder mirror or OAuth Drive), newest first.</summary>
+        public List<BackupInfo> ListCloudBackups()
+        {
+            try { return CloudSync.ListCloudBackups(Config); }
+            catch { return new List<BackupInfo>(); }
+        }
+
+        /// <summary>
+        /// Restores a cloud-only snapshot: it is first imported into the local managed
+        /// backup root (downloaded/copied and verified), then restored through exactly
+        /// the same guarded path as a local snapshot — safety snapshot first, linked and
+        /// shared profiles refused, settings.ini never overwritten on existing profiles.
+        /// </summary>
+        public RestoreResult RestoreFromCloud(string name, BackupInfo cloud, Action<string> progress)
+        {
+            if (ProcessUtil.GameIsRunning())
+                throw new InvalidOperationException("Close the game before restoring a backup.");
+            if (cloud == null)
+                throw new InvalidOperationException("Choose a cloud backup to restore.");
+            if (string.IsNullOrEmpty(Config.RunnerDir))
+                throw new InvalidOperationException("Choose a valid Runner folder before restoring a backup.");
+            if (!string.IsNullOrEmpty(cloud.TitleId) &&
+                !string.Equals(cloud.TitleId, TitleId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "That cloud backup was taken for title \"" + cloud.TitleId + "\", not \"" + TitleId + "\". " +
+                    "Refusing to restore it into the wrong title folder.");
+
+            string owner = !string.IsNullOrEmpty(cloud.Profile) ? cloud.Profile
+                : (!string.IsNullOrEmpty(cloud.CloudDir)
+                    ? Path.GetFileName(Path.GetDirectoryName(cloud.CloudDir.TrimEnd('\\'))) : "");
+            if (!string.IsNullOrEmpty(owner) &&
+                !string.Equals(owner, name, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(SaveBackups.SafeName(owner), SaveBackups.SafeName(name),
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "That cloud backup belongs to profile \"" + owner + "\", not \"" + name + "\".");
+
+            BackupInfo local = CloudSync.ImportCloudSnapshot(Config, BackupRoot, cloud, progress);
+            return RestoreBackup(name, local, progress);
+        }
+
         /// <summary>Permanently removes one managed snapshot.</summary>
         public void DeleteBackup(BackupInfo backup)
         {
@@ -831,73 +993,7 @@ namespace SaveDeck
                 // otherwise each Delete press just renames them again.
                 if (name.StartsWith("_deleted_", StringComparison.OrdinalIgnoreCase)) continue;
 
-                ProfileInfo pi = new ProfileInfo();
-                pi.Name = name;
-                pi.Dir = d;
-                string title = ResolveTitleDir(d, TitleId);
-                pi.TitleDir = title;
-                pi.HasTitle = title != null;
-
-                if (title != null)
-                {
-                    string saves = Path.Combine(title, "saves");
-                    string storage = Path.Combine(title, "storage");
-                    pi.SavesBroken = FileUtil.IsBrokenLink(saves);
-                    pi.StorageBroken = FileUtil.IsBrokenLink(storage);
-                    pi.HasSaves = Directory.Exists(saves) && !pi.SavesBroken;
-                    pi.HasStorage = Directory.Exists(storage) && !pi.StorageBroken;
-                    pi.SavesHaveFiles = pi.HasSaves && FileUtil.ContainsFile(saves);
-                    pi.StorageHaveFiles = pi.HasStorage && FileUtil.ContainsFile(storage);
-
-                    // Show the newest real saves, not just the folder time. This makes it
-                    // obvious when a session closed without writing story progress: a tiny
-                    // Player write moves, but the SARC story save stays on the old date.
-                    if (pi.SavesHaveFiles)
-                    {
-                        string newestPath;
-                        DateTime newestTime;
-                        if (FileUtil.TryNewestFile(saves, out newestPath, out newestTime))
-                        {
-                            pi.NewestSaveTime = newestTime;
-                            DescribeSavePath(saves, newestPath, out pi.NewestSaveName, out pi.NewestSaveVersion);
-                        }
-
-                        string storyPath;
-                        DateTime storyTime;
-                        if (FileUtil.TryNewestFile(saves, IsStorySaveFile, out storyPath, out storyTime))
-                        {
-                            pi.NewestStoryTime = storyTime;
-                            DescribeSavePath(saves, storyPath, out pi.NewestStoryName, out pi.NewestStoryVersion);
-                        }
-
-                        string playerPath;
-                        DateTime playerTime;
-                        if (FileUtil.TryNewestFile(saves, IsPlayerSaveFile, out playerPath, out playerTime))
-                        {
-                            pi.NewestPlayerTime = playerTime;
-                            DescribeSavePath(saves, playerPath, out pi.NewestPlayerName, out pi.NewestPlayerVersion);
-                        }
-                    }
-
-                    // A profile made by another profile tool is often a shell of junctions.
-                    // It is not a private copy: the game and that tool write to the same files.
-                    pi.TitleLinked = Junction.IsJunction(title);
-                    pi.SavesLinked = Junction.IsJunction(saves);
-                    pi.StorageLinked = Junction.IsJunction(storage);
-                    pi.LinkedTarget = FileUtil.LinkTarget(saves);
-                    if (string.IsNullOrEmpty(pi.LinkedTarget)) pi.LinkedTarget = FileUtil.LinkTarget(storage);
-                    if (string.IsNullOrEmpty(pi.LinkedTarget)) pi.LinkedTarget = FileUtil.LinkTarget(title);
-                    if (pi.LinkedTarget == null) pi.LinkedTarget = "";
-                }
-
-                pi.IsActive = string.Equals(name, active, StringComparison.OrdinalIgnoreCase);
-                pi.IsBackup = name.StartsWith("_");
-                try
-                {
-                    pi.Modified = pi.HasTitle ? Directory.GetLastWriteTime(title) : Directory.GetLastWriteTime(d);
-                }
-                catch { }
-                list.Add(pi);
+                list.Add(BuildProfileInfo(d, active));
             }
 
             MarkSharedProfiles(list);

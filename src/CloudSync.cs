@@ -238,10 +238,13 @@ namespace SaveDeck
             return uploaded;
         }
 
+        private const string FolderMime = "application/vnd.google-apps.folder";
+
         private sealed class FolderListing
         {
             public readonly Dictionary<string, string> IdByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             public readonly Dictionary<string, long> SizeByName = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            public readonly Dictionary<string, string> MimeByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
 
         private static FolderListing LoadListing(AppConfig cfg, string parentId, Dictionary<string, FolderListing> cache)
@@ -252,7 +255,7 @@ namespace SaveDeck
             try
             {
                 string q = "'" + EscapeDriveQuery(parentId) + "' in parents and trashed = false";
-                string url = "https://www.googleapis.com/drive/v3/files?fields=files(id,name,size)&pageSize=1000&q=" +
+                string url = "https://www.googleapis.com/drive/v3/files?fields=files(id,name,size,mimeType)&pageSize=1000&q=" +
                              Uri.EscapeDataString(q);
                 string body = ApiRequest(cfg, "GET", url, null, null);
                 foreach (Match obj in Regex.Matches(body, "\\{[^{}]*\\}"))
@@ -262,6 +265,7 @@ namespace SaveDeck
                     if (id.Length == 0 || name.Length == 0) continue;
                     listing.IdByName[name] = id;
                     listing.SizeByName[name] = JsonLong(obj.Value, "size");
+                    listing.MimeByName[name] = JsonString(obj.Value, "mimeType");
                 }
             }
             catch { }
@@ -422,6 +426,290 @@ namespace SaveDeck
                 PruneLocalSnapshots(cfg, profile);
             }
             return total;
+        }
+
+        /// <summary>
+        /// Every snapshot known to the cloud for every profile, newest first per profile.
+        /// Folder mode reads the Drive mirror folder on disk; OAuth mode lists Drive
+        /// (root, then profile and snapshot folders, reading each backup.ini).
+        /// Returned infos are marked CloudOnly; folder-mode ones also carry CloudDir.
+        /// </summary>
+        public static List<BackupInfo> ListCloudBackups(AppConfig cfg)
+        {
+            List<BackupInfo> result = new List<BackupInfo>();
+            if (cfg == null) return result;
+            try
+            {
+                if (IsSignedIn(cfg)) return ListCloudBackupsOAuth(cfg);
+                if (!string.IsNullOrEmpty(cfg.CloudDrivePath)) return ListCloudBackupsLocal(cfg);
+            }
+            catch { }
+            return result;
+        }
+
+        /// <summary>Cloud snapshots visible in the local Drive-folder mirror (no network).</summary>
+        public static List<BackupInfo> ListCloudBackupsLocal(AppConfig cfg)
+        {
+            List<BackupInfo> result = new List<BackupInfo>();
+            if (cfg == null || string.IsNullOrEmpty(cfg.CloudDrivePath)) return result;
+            try
+            {
+                string root = Path.Combine(cfg.CloudDrivePath, RootFolderName);
+                if (!Directory.Exists(root)) return result;
+                foreach (string profileDir in Directory.GetDirectories(root))
+                {
+                    foreach (string snapDir in Directory.GetDirectories(profileDir))
+                    {
+                        string snapName = Path.GetFileName(snapDir);
+                        if (snapName.EndsWith(".partial", StringComparison.OrdinalIgnoreCase)) continue;
+                        BackupInfo info = SaveBackups.Read(snapDir);
+                        if (info == null) continue;
+                        info.CloudOnly = true;
+                        info.CloudDir = snapDir;
+                        info.CloudName = snapName;
+                        if (string.IsNullOrEmpty(info.Profile)) info.Profile = Path.GetFileName(profileDir);
+                        result.Add(info);
+                    }
+                }
+            }
+            catch { }
+            SortCloudBackups(result);
+            return result;
+        }
+
+        private static List<BackupInfo> ListCloudBackupsOAuth(AppConfig cfg)
+        {
+            List<BackupInfo> result = new List<BackupInfo>();
+            string rootId = FindFolder(cfg, RootFolderName, "root");
+            if (rootId.Length == 0) return result;
+            Dictionary<string, FolderListing> cache =
+                new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase);
+            FolderListing rootListing = LoadListing(cfg, rootId, cache);
+            foreach (KeyValuePair<string, string> profileEntry in rootListing.IdByName)
+            {
+                string mime;
+                if (!rootListing.MimeByName.TryGetValue(profileEntry.Key, out mime) || mime != FolderMime) continue;
+                string profileFolderName = profileEntry.Key;
+                FolderListing profileListing = LoadListing(cfg, profileEntry.Value, cache);
+                foreach (KeyValuePair<string, string> snapEntry in profileListing.IdByName)
+                {
+                    string snapMime;
+                    if (!profileListing.MimeByName.TryGetValue(snapEntry.Key, out snapMime) || snapMime != FolderMime) continue;
+                    FolderListing snapListing = LoadListing(cfg, snapEntry.Value, cache);
+                    string metaId;
+                    if (!snapListing.IdByName.TryGetValue(SaveBackups.MetaName, out metaId)) continue;
+                    string text;
+                    try
+                    {
+                        text = ApiRequest(cfg, "GET",
+                            "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(metaId) + "?alt=media", null, null);
+                    }
+                    catch { continue; }
+                    BackupInfo info = SaveBackups.ParseMeta(text, "");
+                    if (info == null) continue;
+                    if (string.IsNullOrEmpty(info.Profile)) info.Profile = profileFolderName;
+                    info.CloudOnly = true;
+                    info.CloudId = snapEntry.Value;
+                    info.CloudName = snapEntry.Key;
+                    info.Dir = "";
+                    result.Add(info);
+                }
+            }
+            SortCloudBackups(result);
+            return result;
+        }
+
+        private static void SortCloudBackups(List<BackupInfo> list)
+        {
+            list.Sort(delegate(BackupInfo a, BackupInfo b)
+            {
+                int byCreated = b.Created.CompareTo(a.Created);
+                if (byCreated != 0) return byCreated;
+                return string.Compare(b.CloudName ?? "", a.CloudName ?? "", StringComparison.OrdinalIgnoreCase);
+            });
+        }
+
+        internal static bool IsSafeNameSegment(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length > 128) return false;
+            if (value == "." || value == "..") return false;
+            foreach (char c in value)
+            {
+                if (c == '/' || c == '\\') return false;
+                if (Array.IndexOf(Path.GetInvalidFileNameChars(), c) >= 0) return false;
+            }
+            return true;
+        }
+
+        private static string SnapshotNameOf(BackupInfo info)
+        {
+            if (info == null) return "";
+            if (!string.IsNullOrEmpty(info.CloudName)) return info.CloudName;
+            if (!string.IsNullOrEmpty(info.CloudDir)) return Path.GetFileName(info.CloudDir.TrimEnd('\\'));
+            if (!string.IsNullOrEmpty(info.Dir)) return Path.GetFileName(info.Dir.TrimEnd('\\'));
+            return "";
+        }
+
+        /// <summary>
+        /// Brings one cloud snapshot into the local managed backup root (download/copy into
+        /// a .partial folder, verified, then moved into place) and returns the local
+        /// BackupInfo. Idempotent: if the same snapshot (same stamp) is already local,
+        /// that copy is returned without touching the network/disk copy again. The cloud
+        /// copy is never modified or deleted.
+        /// </summary>
+        public static BackupInfo ImportCloudSnapshot(AppConfig cfg, string backupRoot, BackupInfo cloud, Action<string> progress)
+        {
+            if (cfg == null) throw new CloudException("App settings are missing.");
+            if (cloud == null) throw new CloudException("Choose a cloud backup to restore.");
+            string profile = (cloud.Profile ?? "").Trim();
+            if (profile.Length == 0) throw new CloudException("That cloud backup does not say which profile it belongs to.");
+            string snapName = SnapshotNameOf(cloud);
+            if (!IsSafeNameSegment(snapName))
+                throw new CloudException("That cloud backup has an unsafe folder name and cannot be imported.");
+
+            string profileRoot = SaveBackups.ProfileRoot(backupRoot, profile);
+            Directory.CreateDirectory(profileRoot);
+
+            string final = Path.Combine(profileRoot, snapName);
+            BackupInfo existing = SaveBackups.Read(final);
+            if (existing != null &&
+                (string.IsNullOrEmpty(existing.Stamp) || string.IsNullOrEmpty(cloud.Stamp) ||
+                 string.Equals(existing.Stamp, cloud.Stamp, StringComparison.Ordinal)))
+                return existing;
+            if (existing != null)
+            {
+                // Same folder name, different content (clock collision on another PC):
+                // import beside it under a -c1/-c2 name instead of overwriting.
+                int suffix = 1;
+                while (SaveBackups.Read(final) != null || Directory.Exists(final))
+                {
+                    suffix++;
+                    final = Path.Combine(profileRoot, snapName + "-c" + suffix);
+                }
+            }
+
+            string sourceDir = !string.IsNullOrEmpty(cloud.CloudDir) ? cloud.CloudDir
+                : (!string.IsNullOrEmpty(cfg.CloudDrivePath)
+                    ? Path.Combine(cfg.CloudDrivePath, RootFolderName, SaveBackups.SafeName(profile), snapName)
+                    : "");
+
+            string partial = final + ".partial";
+            FileUtil.DeleteTreeSafe(partial);
+            try
+            {
+                Directory.CreateDirectory(partial);
+                if (!string.IsNullOrEmpty(sourceDir) && Directory.Exists(sourceDir))
+                {
+                    if (progress != null) progress("Copying \"" + profile + "\" backup from your Google Drive folder...");
+                    FileUtil.CopyTree(sourceDir, partial,
+                        delegate(string s)
+                        {
+                            if (progress != null) progress("Copying from Google Drive: " + s);
+                        }, snapName);
+                }
+                else if (IsSignedIn(cfg) && !string.IsNullOrEmpty(cloud.CloudId))
+                {
+                    if (progress != null) progress("Downloading \"" + profile + "\" backup from Google Drive...");
+                    DownloadFolder(cfg, cloud.CloudId, partial, progress, profile + "  ",
+                        new Dictionary<string, FolderListing>(StringComparer.OrdinalIgnoreCase), 0);
+                }
+                else
+                {
+                    throw new CloudException("That cloud backup cannot be reached right now. " +
+                        "Check that Google Drive is connected, then try again.");
+                }
+
+                BackupInfo imported = SaveBackups.Read(partial);
+                if (imported == null)
+                    throw new CloudException("The downloaded backup is incomplete (its backup.ini is missing or unreadable). Nothing was restored.");
+                string partialSaves = Path.Combine(partial, "saves");
+                if (Directory.Exists(partialSaves) && !FileUtil.ContainsFile(partialSaves))
+                    throw new CloudException("The downloaded backup's saves folder is empty. Nothing was restored.");
+                if (!string.IsNullOrEmpty(cloud.Stamp) && !string.IsNullOrEmpty(imported.Stamp) &&
+                    !string.Equals(cloud.Stamp, imported.Stamp, StringComparison.Ordinal))
+                    throw new CloudException("The downloaded backup does not match the cloud listing. Nothing was restored.");
+
+                Directory.Move(partial, final);
+                BackupInfo local = SaveBackups.Read(final);
+                if (local == null)
+                {
+                    imported.Dir = final;
+                    local = imported;
+                }
+                local.CloudOnly = false;
+                return local;
+            }
+            catch
+            {
+                try { FileUtil.DeleteTreeSafe(partial); } catch { }
+                throw;
+            }
+        }
+
+        private static void DownloadFolder(AppConfig cfg, string folderId, string destDir,
+            Action<string> progress, string prefix,
+            Dictionary<string, FolderListing> cache, int depth)
+        {
+            if (depth > 32) throw new CloudException("That cloud backup folder is nested too deeply.");
+            Directory.CreateDirectory(destDir);
+            FolderListing listing = LoadListing(cfg, folderId, cache);
+            List<string> names = new List<string>(listing.IdByName.Keys);
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in names)
+            {
+                if (!IsSafeNameSegment(name))
+                    throw new CloudException("That cloud backup contains an unsafe file name (\"" + name + "\").");
+                string id = listing.IdByName[name];
+                string mime;
+                listing.MimeByName.TryGetValue(name, out mime);
+                if (mime == FolderMime)
+                {
+                    DownloadFolder(cfg, id, Path.Combine(destDir, name), progress, prefix + name + "\\", cache, depth + 1);
+                }
+                else
+                {
+                    if (progress != null) progress(prefix + name);
+                    ApiDownloadToFile(cfg, id, Path.Combine(destDir, name));
+                }
+            }
+        }
+
+        private static void ApiDownloadToFile(AppConfig cfg, string fileId, string destPath)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(
+                    "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(fileId) + "?alt=media");
+                req.Method = "GET";
+                req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
+                req.Timeout = 180000;
+                req.Headers["Authorization"] = "Bearer " + AccessToken(cfg);
+                try
+                {
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (Stream src = resp.GetResponseStream())
+                    using (FileStream dst = new FileStream(destPath, FileMode.Create, FileAccess.Write))
+                    {
+                        byte[] buffer = new byte[65536];
+                        int read;
+                        while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+                            dst.Write(buffer, 0, read);
+                    }
+                    return;
+                }
+                catch (WebException we)
+                {
+                    int status = we.Response == null ? 0 : (int)((HttpWebResponse)we.Response).StatusCode;
+                    if (status == 401 && attempt == 0)
+                    {
+                        lock (tokenLock) { accessToken = ""; accessExpiry = DateTime.MinValue; }
+                        continue;
+                    }
+                    string detail = ReadErrorBody(we);
+                    throw new CloudException("Download failed (" + status + ")" + (detail.Length > 0 ? ": " + detail : "."));
+                }
+            }
+            throw new CloudException("Download failed.");
         }
 
         /// <summary>Fire-and-forget folder mirror after a new local snapshot; failures go to cloud.log.</summary>

@@ -82,7 +82,7 @@ namespace SaveDeck
                 Color back = !on ? Color.FromArgb(210, 210, 210)
                     : hover ? Color.FromArgb(250, 250, 250) : Color.FromArgb(255, 255, 255);
                 if (down && on) back = Color.FromArgb(232, 232, 232);
-                Theme.FillRound(g, new SolidBrush(back), r, Radius);
+                Theme.FillRound(g, Theme.Brush(back), r, Radius);
                 using (Pen p = new Pen(Color.FromArgb(205, 205, 205)))
                     Theme.DrawRound(g, p, r, Radius);
                 DrawGoogleG(g, r, on);
@@ -108,7 +108,7 @@ namespace SaveDeck
                 {
                     Color tone = kind == ButtonKind.Danger ? Theme.Red : kind == ButtonKind.Success ? Theme.Green : Theme.Amber;
                     Color back = Theme.Tint(tone, on ? (hover ? 42 : 24) : 12);
-                    Theme.FillRound(g, new SolidBrush(back), r, Radius);
+                    Theme.FillRound(g, Theme.Brush(back), r, Radius);
                     using (Pen p = new Pen(Theme.Tint(tone, on ? (hover ? 170 : 110) : 45)))
                         Theme.DrawRound(g, p, r, Radius);
                     text = on ? tone : Theme.Tint(tone, 90);
@@ -117,14 +117,14 @@ namespace SaveDeck
                 case ButtonKind.Ghost:
                 {
                     if (on && hover)
-                        Theme.FillRound(g, new SolidBrush(Theme.Tint(Theme.Text, down ? 22 : 12)), r, Radius);
+                        Theme.FillRound(g, Theme.Brush(Theme.Tint(Theme.Text, down ? 22 : 12)), r, Radius);
                     text = on ? (hover ? Theme.Text : Theme.Muted) : Theme.Tint(Theme.Muted, 80);
                     break;
                 }
                 default:
                 {
                     Color back = on ? (hover ? Theme.SurfaceHover : Theme.Surface) : Theme.Tint(Theme.Surface, 90);
-                    Theme.FillRound(g, new SolidBrush(back), r, Radius);
+                    Theme.FillRound(g, Theme.Brush(back), r, Radius);
                     using (Pen p = new Pen(on ? Theme.Border : Theme.BorderSoft))
                         Theme.DrawRound(g, p, r, Radius);
                     text = on ? ForeColor : Theme.Faint;
@@ -307,7 +307,7 @@ namespace SaveDeck
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
 
             if (Elevated)
-                Theme.FillRound(g, new SolidBrush(Theme.Tint(Color.Black, 34)), new Rectangle(2, 6, Width - 4, Height - 8), Radius);
+                Theme.FillRound(g, Theme.Brush(Theme.Tint(Color.Black, 34)), new Rectangle(2, 6, Width - 4, Height - 8), Radius);
 
             using (LinearGradientBrush br = new LinearGradientBrush(
                 new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height)),
@@ -365,7 +365,7 @@ namespace SaveDeck
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
-            Theme.FillRound(g, new SolidBrush(PillBack), r, Radius);
+            Theme.FillRound(g, Theme.Brush(PillBack), r, Radius);
             using (Pen p = new Pen(Theme.Tint(PillFore, 55))) Theme.DrawRound(g, p, r, Radius);
             int x = 12;
             if (Dot != Color.Empty)

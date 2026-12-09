@@ -104,7 +104,7 @@ namespace SaveDeck
             {
                 Rectangle card = new Rectangle(row.X + 8, row.Y + 4,
                     Math.Max(10, row.Width - 16), Math.Max(10, row.Height - 8));
-                Theme.FillRound(g, new SolidBrush(back), card, 12);
+                Theme.FillRound(g, Theme.Brush(back), card, 12);
                 using (Pen p = new Pen(selected ? Theme.Tint(Theme.Cyan, 120) : Theme.BorderSoft))
                     Theme.DrawRound(g, p, card, 12);
                 if (selected)
@@ -152,7 +152,7 @@ namespace SaveDeck
                     {
                         Size ts = TextRenderer.MeasureText("ACTIVE", Theme.SmallBold, new Size(200, 20), TextFormatFlags.NoPadding);
                         Rectangle pill = new Rectangle(cell.X + 4, row.Y + (row.Height - 20) / 2, ts.Width + 20, 20);
-                        Theme.FillRound(g, new SolidBrush(Theme.Tint(Theme.Green, 28)), pill, 10);
+                        Theme.FillRound(g, Theme.Brush(Theme.Tint(Theme.Green, 28)), pill, 10);
                         using (Pen p = new Pen(Theme.Tint(Theme.Green, 100))) Theme.DrawRound(g, p, pill, 10);
                         TextRenderer.DrawText(g, "ACTIVE", Theme.SmallBold, pill, Theme.Green,
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);

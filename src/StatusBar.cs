@@ -74,7 +74,7 @@ namespace SaveDeck
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
 
             Rectangle badge = new Rectangle(Width - hintW - 10, Height / 2 - 9, hintW, 18);
-            Theme.FillRound(g, new SolidBrush(Theme.Tint(tone, 22)), badge, 9);
+            Theme.FillRound(g, Theme.Brush(Theme.Tint(tone, 22)), badge, 9);
             using (Pen p = new Pen(Theme.Tint(tone, 70))) Theme.DrawRound(g, p, badge, 9);
             TextRenderer.DrawText(g, hint, Theme.SmallBold, badge, tone,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
@@ -118,7 +118,7 @@ namespace SaveDeck
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = new Rectangle(0, 1, Width - 1, Height - 3);
-            Theme.FillRound(g, new SolidBrush(Theme.Tint(Theme.Bg, 200)), r, r.Height / 2);
+            Theme.FillRound(g, Theme.Brush(Theme.Tint(Theme.Bg, 200)), r, r.Height / 2);
             int w = Math.Max(70, Width / 3);
             int x = (int)offset - w;
             Rectangle bar = new Rectangle(x, r.Y, w, r.Height);
