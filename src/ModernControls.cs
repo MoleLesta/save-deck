@@ -162,7 +162,10 @@ namespace SaveDeck
                 bounds.X + (bounds.Width - size) / 2,
                 bounds.Y + (bounds.Height - size) / 2,
                 size - 1, size - 1);
-            float w = Math.Max(2f, size / 6f);
+            float w = Math.Max(2f, size / 5f);
+            Rectangle arcBox = new Rectangle(
+                box.X + (int)Math.Ceiling(w / 2f), box.Y + (int)Math.Ceiling(w / 2f),
+                Math.Max(1, box.Width - (int)w), Math.Max(1, box.Height - (int)w));
             Color red = on ? Color.FromArgb(234, 67, 53) : Color.FromArgb(170, 170, 170);
             Color yellow = on ? Color.FromArgb(251, 188, 5) : Color.FromArgb(165, 165, 165);
             Color green = on ? Color.FromArgb(52, 168, 83) : Color.FromArgb(160, 160, 160);
@@ -172,10 +175,12 @@ namespace SaveDeck
             using (Pen pGreen = new Pen(green, w))
             using (Pen pBlue = new Pen(blue, w))
             {
-                g.DrawArc(pRed, box, 180f, 170f);
-                g.DrawArc(pYellow, box, 95f, 80f);
-                g.DrawArc(pGreen, box, 35f, 60f);
-                g.DrawArc(pBlue, box, -55f, 110f);
+                // Clockwise from the east axis: blue right side, green bottom-right,
+                // yellow bottom-left, red across the top back to blue.
+                g.DrawArc(pRed, arcBox, 188f, 122f);
+                g.DrawArc(pYellow, arcBox, 112f, 78f);
+                g.DrawArc(pGreen, arcBox, 52f, 62f);
+                g.DrawArc(pBlue, arcBox, 308f, 104f);
                 using (SolidBrush b = new SolidBrush(blue))
                     g.FillRectangle(b, box.X + box.Width / 2, box.Y + box.Height / 2 - (int)(w / 2), box.Width / 2, (int)Math.Ceiling(w));
             }
