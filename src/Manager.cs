@@ -651,6 +651,7 @@ namespace SaveDeck
                 CloudSync.EnqueueUpload(Config, info);
             else if (Config.CloudEnabled && !string.IsNullOrEmpty(Config.CloudDrivePath))
                 CloudSync.EnqueueLocalMirror(Config, info);
+            CloudSync.EnqueueExternalSync(Config, BackupRoot); // no-op unless a mirror is set up and connected
             return info;
         }
 
@@ -865,6 +866,7 @@ namespace SaveDeck
                     !SaveBackups.IsManagedSnapshot(BackupRoot, backup.Dir))
                     throw new InvalidOperationException(
                         "That cloud backup could not be found in Google Drive. Nothing was deleted.");
+                CloudSync.DeleteExternalSnapshot(Config, backup);
                 return;
             }
 
@@ -881,6 +883,9 @@ namespace SaveDeck
                     "The local copy was NOT deleted because its Google Drive copy could not be deleted:\n\n" +
                     ex.Message, ex);
             }
+            // External-drive copy goes too (best effort: if the drive is away or
+            // read-only, the next mirror sync reconciles it away by name).
+            CloudSync.DeleteExternalSnapshot(Config, backup);
             FileUtil.DeleteTreeSafe(backup.Dir);
             string owner = !string.IsNullOrEmpty(backup.Profile)
                 ? backup.Profile
@@ -907,6 +912,7 @@ namespace SaveDeck
                 removed++;
             }
             removed += CloudSync.DeleteAllCloudSnapshots(Config, name);
+            removed += CloudSync.DeleteAllExternalSnapshots(Config, name);
             SaveBackups.PruneEmptyProfileFolder(BackupRoot, name);
             return removed;
         }

@@ -30,6 +30,14 @@ or **Cloud**; choosing Cloud downloads it first, then restores it.
 **Delete backup** removes the local and cloud copies (a typed passcode is
 required); selecting a profile row deletes all of its backups everywhere.
 
+## External drive backup (optional)
+
+In **Save backups**, the external-drive row detects a plugged-in USB/external
+drive with enough free space and offers to create a `SaveDeck Backups` folder
+there. Local backups then sync to that folder automatically whenever the drive
+is connected — a second copy in case the PC's drive fails. If the Documents
+copy is ever lost, copy the external `SaveDeck Backups` folder back.
+
 ## Safety
 
 - Close the game before switching, deleting or restoring.

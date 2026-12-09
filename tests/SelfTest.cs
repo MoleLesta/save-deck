@@ -889,6 +889,51 @@ namespace SaveDeck
                   File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == alphaSaveBefore,
                 "delete-all backups leaves the profile and its saves untouched");
 
+            // External-drive mirror: a second folder copy of the local backups.
+            cfg.CloudEnabled = false; // no async Drive-folder mirror while creating fixtures
+            BackupInfo extSnap1 = m.BackupProfile("Alpha", "manual", null);
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "ext-v2");
+            BackupInfo extSnap2 = m.BackupProfile("Alpha", "manual", null);
+            cfg.CloudEnabled = true;
+            string extMirror = Path.Combine(root, "usb", "SaveDeck Backups");
+            Directory.CreateDirectory(Path.Combine(extMirror, "snapshots"));
+            cfg.ExternalMirrorPath = extMirror;
+            Check(CloudSync.ExternalMirrorConnected(cfg, cfg.BackupDir),
+                "external mirror folder is recognised as connected");
+            ExternalSyncResult sync1 = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            Check(sync1.Copied >= 2 && sync1.Total == CloudSync.CountLocalSnapshots(cfg.BackupDir) &&
+                  CloudSync.CountExternalSnapshots(cfg) == sync1.Total,
+                "external sync copies every local snapshot");
+            string extSnap1Name = Path.GetFileName(extSnap1.Dir.TrimEnd('\\'));
+            Check(File.Exists(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "backup.ini")) &&
+                  File.Exists(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "saves", "slot1", "save.dat")),
+                "external copy contains the snapshot files");
+            ExternalSyncResult sync2 = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            Check(sync2.Copied == 0 && sync2.Removed == 0,
+                "external sync is idempotent when already up to date");
+            string staleDir = Path.Combine(extMirror, "snapshots", "Alpha", "19990101-000000-000");
+            Directory.CreateDirectory(staleDir);
+            File.WriteAllText(Path.Combine(staleDir, "backup.ini"), "stale");
+            ExternalSyncResult sync3 = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            Check(sync3.Removed == 1 && !Directory.Exists(staleDir),
+                "external sync removes mirror-only snapshots");
+            BackupInfo extLocal = m.ListBackups("Alpha").Find(delegate(BackupInfo b)
+                { return Path.GetFileName(b.Dir.TrimEnd('\\')) == extSnap1Name; });
+            string extLocalMirrorDir = Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name);
+            Check(extLocal != null && Directory.Exists(extLocalMirrorDir),
+                "setup: snapshot exists locally and on the external mirror");
+            m.DeleteBackup(extLocal);
+            Check(!Directory.Exists(extLocalMirrorDir),
+                "deleting a backup also removes its external copy");
+            List<ExternalDriveInfo> extDrives = CloudSync.DetectExternalDrives(cfg.BackupDir);
+            string sysRoot = Path.GetPathRoot(Environment.SystemDirectory).TrimEnd('\\');
+            Check(extDrives.TrueForAll(delegate(ExternalDriveInfo d)
+                { return !string.Equals(d.Root.TrimEnd('\\'), sysRoot, StringComparison.OrdinalIgnoreCase); }),
+                "external drive detection excludes the system drive");
+            Check(CloudSync.ExternalSpaceNeeded(cfg.BackupDir) >= CloudSync.LocalBackupsBytes(cfg.BackupDir),
+                "external space estimate covers the local backups");
+            cfg.ExternalMirrorPath = "";
+
             Console.WriteLine("Profile separation (no shared aliases)");
             string nameError;
             Check(!Manager.IsValidProfileName(".hidden", out nameError) &&

@@ -20,6 +20,24 @@ namespace SaveDeck
         public CloudException(string message) : base(message) { }
     }
 
+    /// <summary>One candidate external drive for the backup mirror.</summary>
+    public sealed class ExternalDriveInfo
+    {
+        public string Root = "";        // e.g. "E:\\"
+        public string Label = "";       // volume label, may be empty
+        public DriveType Type;
+        public long FreeBytes;
+        public long TotalBytes;
+    }
+
+    /// <summary>Outcome of one external-drive mirror reconciliation.</summary>
+    public sealed class ExternalSyncResult
+    {
+        public int Copied;
+        public int Removed;
+        public int Total;
+    }
+
     public static class CloudSync
     {
         public const string Scope = "https://www.googleapis.com/auth/drive.file";
@@ -51,6 +69,7 @@ namespace SaveDeck
         private static string accessToken = "";
         private static DateTime accessExpiry = DateTime.MinValue;
         private static int uploadQueued = 0;
+        private static int externalSyncQueued = 0;
 
         public static bool IsSignedIn(AppConfig cfg)
         {
@@ -743,6 +762,332 @@ namespace SaveDeck
             return 0;
         }
 
+        // ------------------------------------------------------------------
+        // External-drive mirror: a second, plain folder copy of the managed
+        // local backups on a removable/external drive (e.g. E:\SaveDeck
+        // Backups\snapshots\...). Same structure as the local backup root, so
+        // recovery after losing Documents is just copying the folder back.
+        // ------------------------------------------------------------------
+
+        private static string DriveRootOf(string path)
+        {
+            try { return (Path.GetPathRoot(Path.GetFullPath(path)) ?? "").TrimEnd('\\') + "\\"; }
+            catch { return ""; }
+        }
+
+        private static bool SameDriveRoot(string a, string b)
+        {
+            return string.Equals((a ?? "").TrimEnd('\\'), (b ?? "").TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Ready drives worth offering as a backup mirror: removable and fixed drives,
+        /// excluding the system drive and the drive that already holds the local
+        /// backups, plus network/optical drives. Removable drives first, then most
+        /// free space.
+        /// </summary>
+        public static List<ExternalDriveInfo> DetectExternalDrives(string backupRoot)
+        {
+            List<ExternalDriveInfo> results = new List<ExternalDriveInfo>();
+            string systemRoot = DriveRootOf(Environment.SystemDirectory);
+            string backupRootDrive = "";
+            if (!string.IsNullOrEmpty(backupRoot)) backupRootDrive = DriveRootOf(backupRoot);
+            DriveInfo[] drives;
+            try { drives = DriveInfo.GetDrives(); }
+            catch { return results; }
+            foreach (DriveInfo d in drives)
+            {
+                try
+                {
+                    if (d.DriveType == DriveType.Network || d.DriveType == DriveType.CDRom ||
+                        d.DriveType == DriveType.Unknown) continue;
+                    if (!d.IsReady) continue;
+                    string root = (d.Name ?? "").TrimEnd('\\') + "\\";
+                    if (root.Length < 3) continue;
+                    if (SameDriveRoot(root, systemRoot)) continue;
+                    if (backupRootDrive.Length > 0 && SameDriveRoot(root, backupRootDrive)) continue;
+                    ExternalDriveInfo info = new ExternalDriveInfo();
+                    info.Root = root;
+                    info.Type = d.DriveType;
+                    info.FreeBytes = d.AvailableFreeSpace;
+                    info.TotalBytes = d.TotalSize;
+                    try { info.Label = d.VolumeLabel ?? ""; } catch { }
+                    results.Add(info);
+                }
+                catch { }
+            }
+            results.Sort(delegate(ExternalDriveInfo a, ExternalDriveInfo b)
+            {
+                bool ar = a.Type == DriveType.Removable;
+                bool br = b.Type == DriveType.Removable;
+                if (ar != br) return ar ? -1 : 1;
+                return b.FreeBytes.CompareTo(a.FreeBytes);
+            });
+            return results;
+        }
+
+        /// <summary>Bytes the local managed snapshots currently occupy.</summary>
+        public static long LocalBackupsBytes(string backupRoot)
+        {
+            return FileUtil.DirectorySize(SaveBackups.SnapshotsRoot(backupRoot));
+        }
+
+        /// <summary>Free space a mirror drive should have: the backups plus a safety margin.</summary>
+        public static long ExternalSpaceNeeded(string backupRoot)
+        {
+            long bytes = LocalBackupsBytes(backupRoot);
+            long margin = bytes / 20;
+            if (margin < 5L * 1024L * 1024L) margin = 5L * 1024L * 1024L;
+            return bytes + margin;
+        }
+
+        /// <summary>The preferred external drive with enough free space, or null.</summary>
+        public static ExternalDriveInfo BestExternalDrive(string backupRoot, long neededBytes)
+        {
+            foreach (ExternalDriveInfo d in DetectExternalDrives(backupRoot))
+                if (d.FreeBytes >= neededBytes) return d;
+            return null;
+        }
+
+        /// <summary>The preferred external drive regardless of space, or null.</summary>
+        public static ExternalDriveInfo FirstExternalDrive(string backupRoot)
+        {
+            List<ExternalDriveInfo> all = DetectExternalDrives(backupRoot);
+            return all.Count > 0 ? all[0] : null;
+        }
+
+        /// <summary>
+        /// Finds an existing SaveDeck mirror folder on any candidate drive (e.g. after
+        /// the USB stick came back with a different drive letter). Null when none.
+        /// </summary>
+        public static string FindExistingExternalMirror(string backupRoot)
+        {
+            foreach (ExternalDriveInfo d in DetectExternalDrives(backupRoot))
+            {
+                try
+                {
+                    string cand = Path.Combine(d.Root, RootFolderName);
+                    if (Directory.Exists(SaveBackups.SnapshotsRoot(cand))) return cand;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static string ValidateExternalMirror(AppConfig cfg, string backupRoot)
+        {
+            if (cfg == null || string.IsNullOrEmpty(cfg.ExternalMirrorPath))
+                throw new CloudException("No external drive folder is set up.");
+            string mirror;
+            try { mirror = Path.GetFullPath(cfg.ExternalMirrorPath).TrimEnd('\\'); }
+            catch { throw new CloudException("The external backup folder path is invalid."); }
+            if (!Path.IsPathRooted(mirror) ||
+                !string.Equals(Path.GetFileName(mirror), RootFolderName, StringComparison.OrdinalIgnoreCase))
+                throw new CloudException("The external backup folder must be named \"" + RootFolderName + "\".");
+            string localRoot = "";
+            try { localRoot = Path.GetFullPath(backupRoot).TrimEnd('\\'); } catch { }
+            if (localRoot.Length > 0 &&
+                (string.Equals(mirror, localRoot, StringComparison.OrdinalIgnoreCase) ||
+                 (mirror + "\\").StartsWith(localRoot + "\\", StringComparison.OrdinalIgnoreCase) ||
+                 (localRoot + "\\").StartsWith(mirror + "\\", StringComparison.OrdinalIgnoreCase)))
+                throw new CloudException("The external backup folder overlaps the local backups folder. Nothing was synced.");
+            string driveRoot = DriveRootOf(mirror);
+            if (driveRoot.Length == 0 || !Directory.Exists(driveRoot))
+                throw new CloudException("The external drive is not connected (" + driveRoot + ").");
+            return mirror;
+        }
+
+        /// <summary>True when a mirror is configured and its drive/folder is present.</summary>
+        public static bool ExternalMirrorConnected(AppConfig cfg, string backupRoot)
+        {
+            try
+            {
+                if (cfg == null || string.IsNullOrEmpty(cfg.ExternalMirrorPath)) return false;
+                return Directory.Exists(ValidateExternalMirror(cfg, backupRoot));
+            }
+            catch { return false; }
+        }
+
+        private static Dictionary<string, string> MapSnapshotDirs(string snapshotsRoot)
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (!Directory.Exists(snapshotsRoot)) return map;
+                foreach (string profileDir in Directory.GetDirectories(snapshotsRoot))
+                {
+                    string profile = Path.GetFileName(profileDir);
+                    if (profile.StartsWith(".")) continue;
+                    foreach (string snapDir in Directory.GetDirectories(profileDir))
+                    {
+                        string snap = Path.GetFileName(snapDir);
+                        if (snap.StartsWith(".") || snap.EndsWith(".partial", StringComparison.OrdinalIgnoreCase)) continue;
+                        map[profile + "\\" + snap] = snapDir;
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        /// <summary>How many snapshots the external mirror currently holds (0 when absent).</summary>
+        public static int CountExternalSnapshots(AppConfig cfg)
+        {
+            try
+            {
+                if (cfg == null || string.IsNullOrEmpty(cfg.ExternalMirrorPath)) return 0;
+                return MapSnapshotDirs(SaveBackups.SnapshotsRoot(cfg.ExternalMirrorPath)).Count;
+            }
+            catch { return 0; }
+        }
+
+        /// <summary>How many managed local snapshots exist.</summary>
+        public static int CountLocalSnapshots(string backupRoot)
+        {
+            return MapSnapshotDirs(SaveBackups.SnapshotsRoot(backupRoot)).Count;
+        }
+
+        /// <summary>
+        /// Reconciles the external mirror with the local managed backups, by snapshot
+        /// folder name: missing snapshots are copied (via a .partial folder, verified
+        /// by backup.ini, then moved into place), mirror-only snapshots (deleted
+        /// locally) are removed. Snapshot folders are immutable once created, so a
+        /// name match means identical content and no re-copy happens.
+        /// </summary>
+        public static ExternalSyncResult SyncExternalMirror(AppConfig cfg, string backupRoot, Action<string> progress)
+        {
+            string mirror = ValidateExternalMirror(cfg, backupRoot);
+            string mirrorSnapshots = SaveBackups.SnapshotsRoot(mirror);
+            Directory.CreateDirectory(mirrorSnapshots);
+
+            Dictionary<string, string> local = MapSnapshotDirs(SaveBackups.SnapshotsRoot(backupRoot));
+            Dictionary<string, string> existing = MapSnapshotDirs(mirrorSnapshots);
+
+            ExternalSyncResult result = new ExternalSyncResult();
+            result.Total = local.Count;
+
+            foreach (KeyValuePair<string, string> entry in local)
+            {
+                if (existing.ContainsKey(entry.Key)) continue;
+                string dest = Path.Combine(mirrorSnapshots, entry.Key);
+                string tmp = dest + ".partial";
+                try
+                {
+                    if (progress != null) progress("External copy: " + entry.Key.Replace('\\', ' ') + "...");
+                    if (Directory.Exists(tmp)) FileUtil.DeleteTreeSafe(tmp);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    FileUtil.CopyTree(entry.Value, tmp, progress, "backup");
+                    if (!File.Exists(Path.Combine(tmp, SaveBackups.MetaName)))
+                    {
+                        FileUtil.DeleteTreeSafe(tmp);
+                        throw new CloudException("The backup \"" + entry.Key +
+                            "\" could not be copied to the external drive (incomplete). Nothing else was changed.");
+                    }
+                    Directory.Move(tmp, dest);
+                    result.Copied++;
+                }
+                catch (CloudException) { throw; }
+                catch (Exception ex)
+                {
+                    try { if (Directory.Exists(tmp)) FileUtil.DeleteTreeSafe(tmp); } catch { }
+                    throw new CloudException("Copying to the external drive failed (" + ex.Message + ").");
+                }
+            }
+
+            foreach (KeyValuePair<string, string> entry in existing)
+            {
+                if (local.ContainsKey(entry.Key)) continue;
+                FileUtil.DeleteTreeSafe(entry.Value);
+                result.Removed++;
+            }
+
+            // Tidy: drop leftover .partial folders and empty profile folders.
+            try
+            {
+                foreach (string profileDir in Directory.GetDirectories(mirrorSnapshots))
+                {
+                    foreach (string snapDir in Directory.GetDirectories(profileDir))
+                        if (Path.GetFileName(snapDir).EndsWith(".partial", StringComparison.OrdinalIgnoreCase))
+                            FileUtil.DeleteTreeSafe(snapDir);
+                    if (Directory.Exists(profileDir) &&
+                        Directory.GetDirectories(profileDir).Length == 0 &&
+                        Directory.GetFiles(profileDir).Length == 0)
+                        FileUtil.DeleteTreeSafe(profileDir);
+                }
+            }
+            catch { }
+            return result;
+        }
+
+        /// <summary>Fire-and-forget external sync after a new local snapshot; failures go to cloud.log.</summary>
+        public static void EnqueueExternalSync(AppConfig cfg, string backupRoot)
+        {
+            if (cfg == null || string.IsNullOrEmpty(cfg.ExternalMirrorPath)) return;
+            try
+            {
+                if (!Directory.Exists(Path.GetFullPath(cfg.ExternalMirrorPath))) return;
+            }
+            catch { return; }
+            if (Interlocked.Exchange(ref externalSyncQueued, 1) == 1) return;
+            AppConfig snapshotCfg = cfg;
+            string snapshotRoot = backupRoot;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { SyncExternalMirror(snapshotCfg, snapshotRoot, null); }
+                catch (Exception ex) { LogCloud(ex); }
+                finally { Interlocked.Exchange(ref externalSyncQueued, 0); }
+            });
+        }
+
+        /// <summary>
+        /// Removes one snapshot's copy from the external mirror (best effort for the
+        /// delete flow: a disconnected read-only drive is reconciled by the next sync).
+        /// Returns 1 when a copy was deleted, otherwise 0.
+        /// </summary>
+        public static int DeleteExternalSnapshot(AppConfig cfg, BackupInfo snapshot)
+        {
+            try
+            {
+                if (cfg == null || snapshot == null || string.IsNullOrEmpty(cfg.ExternalMirrorPath)) return 0;
+                string profile = (snapshot.Profile ?? "").Trim();
+                string name = SnapshotNameOf(snapshot);
+                if (profile.Length == 0 || !IsSafeNameSegment(name)) return 0;
+                string mirror = Path.GetFullPath(cfg.ExternalMirrorPath).TrimEnd('\\');
+                string snapshots = Path.GetFullPath(SaveBackups.SnapshotsRoot(mirror)).TrimEnd('\\');
+                string dest = Path.GetFullPath(Path.Combine(snapshots, SaveBackups.SafeName(profile), name)).TrimEnd('\\');
+                if (!(dest + "\\").StartsWith(snapshots + "\\", StringComparison.OrdinalIgnoreCase)) return 0;
+                if (!Directory.Exists(dest)) return 0;
+                FileUtil.DeleteTreeSafe(dest);
+                try
+                {
+                    string profDir = Path.GetDirectoryName(dest);
+                    if (Directory.Exists(profDir) && Directory.GetFileSystemEntries(profDir).Length == 0)
+                        FileUtil.DeleteTreeSafe(profDir);
+                }
+                catch { }
+                return 1;
+            }
+            catch { return 0; }
+        }
+
+        /// <summary>Removes a profile's whole folder from the external mirror. Returns snapshots removed.</summary>
+        public static int DeleteAllExternalSnapshots(AppConfig cfg, string profile)
+        {
+            try
+            {
+                if (cfg == null || string.IsNullOrEmpty(cfg.ExternalMirrorPath) || string.IsNullOrEmpty(profile)) return 0;
+                string profDir = Path.Combine(SaveBackups.SnapshotsRoot(cfg.ExternalMirrorPath), SaveBackups.SafeName(profile));
+                if (!Directory.Exists(profDir)) return 0;
+                int removed = 0;
+                foreach (string snap in Directory.GetDirectories(profDir))
+                    if (!Path.GetFileName(snap).EndsWith(".partial", StringComparison.OrdinalIgnoreCase)) removed++;
+                FileUtil.DeleteTreeSafe(profDir);
+                return removed;
+            }
+            catch { return 0; }
+        }
+
         private static void DownloadFolder(AppConfig cfg, string folderId, string destDir,
             Action<string> progress, string prefix,
             Dictionary<string, FolderListing> cache, int depth)
@@ -773,16 +1118,17 @@ namespace SaveDeck
 
         private static void ApiDownloadToFile(AppConfig cfg, string fileId, string destPath)
         {
-            for (int attempt = 0; attempt < 2; attempt++)
+            bool tokenRefreshed = false;
+            for (int attempt = 0; attempt < 4; attempt++)
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(
-                    "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(fileId) + "?alt=media");
-                req.Method = "GET";
-                req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
-                req.Timeout = 180000;
-                req.Headers["Authorization"] = "Bearer " + AccessToken(cfg);
                 try
                 {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(
+                        "https://www.googleapis.com/drive/v3/files/" + Uri.EscapeDataString(fileId) + "?alt=media");
+                    req.Method = "GET";
+                    req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
+                    req.Timeout = 180000;
+                    req.Headers["Authorization"] = "Bearer " + AccessToken(cfg);
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     using (Stream src = resp.GetResponseStream())
                     using (FileStream dst = new FileStream(destPath, FileMode.Create, FileAccess.Write))
@@ -797,13 +1143,29 @@ namespace SaveDeck
                 catch (WebException we)
                 {
                     int status = we.Response == null ? 0 : (int)((HttpWebResponse)we.Response).StatusCode;
-                    if (status == 401 && attempt == 0)
+                    if (status == 401 && !tokenRefreshed)
                     {
+                        tokenRefreshed = true;
                         lock (tokenLock) { accessToken = ""; accessExpiry = DateTime.MinValue; }
+                        continue;
+                    }
+                    if (IsTransientHttp(status) && attempt < 3)
+                    {
+                        Thread.Sleep(700 * (attempt + 1));
                         continue;
                     }
                     string detail = ReadErrorBody(we);
                     throw new CloudException("Download failed (" + status + ")" + (detail.Length > 0 ? ": " + detail : "."));
+                }
+                catch (IOException ex)
+                {
+                    // Connection dropped mid-download; restart the file from scratch.
+                    if (attempt < 3)
+                    {
+                        Thread.Sleep(700 * (attempt + 1));
+                        continue;
+                    }
+                    throw new CloudException("Download failed: " + ex.Message);
                 }
             }
             throw new CloudException("Download failed.");
@@ -902,52 +1264,78 @@ namespace SaveDeck
 
         private static string HttpPostForm(string url, string form)
         {
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "POST";
-            req.ContentType = "application/x-www-form-urlencoded";
-            req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
-            req.Timeout = 30000;
             byte[] bytes = Encoding.UTF8.GetBytes(form ?? "");
-            req.ContentLength = bytes.Length;
-            using (Stream s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
-            try
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                    return ReadBody(resp);
-            }
-            catch (WebException we)
-            {
-                string detail = ReadErrorBody(we);
-                throw new CloudException("Google request failed" + (detail.Length > 0 ? ": " + detail : "."));
-            }
-        }
-
-        private static string ApiRequest(AppConfig cfg, string method, string url, byte[] body, string contentType)
-        {
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = method;
-                req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
-                req.Timeout = 60000;
-                req.Headers["Authorization"] = "Bearer " + AccessToken(cfg);
-                if (body != null)
-                {
-                    req.ContentType = contentType ?? "application/octet-stream";
-                    req.ContentLength = body.Length;
-                    using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
-                }
                 try
                 {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Method = "POST";
+                    req.ContentType = "application/x-www-form-urlencoded";
+                    req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
+                    req.Timeout = 30000;
+                    req.ContentLength = bytes.Length;
+                    using (Stream s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                         return ReadBody(resp);
                 }
                 catch (WebException we)
                 {
                     int status = we.Response == null ? 0 : (int)((HttpWebResponse)we.Response).StatusCode;
-                    if (status == 401 && attempt == 0)
+                    if (IsTransientHttp(status) && attempt < 2)
                     {
+                        Thread.Sleep(700 * (attempt + 1));
+                        continue;
+                    }
+                    string detail = ReadErrorBody(we);
+                    throw new CloudException("Google request failed" + (detail.Length > 0 ? ": " + detail : "."));
+                }
+            }
+            throw new CloudException("Google request failed.");
+        }
+
+        /// <summary>Transient failures worth retrying: no response (dropped connection,
+        /// timeout, DNS), rate limiting, and server errors. A single dropped send must
+        /// never abort a whole delete/upload (seen in the wild: "connection was closed
+        /// on a send" during a backup delete).</summary>
+        private static bool IsTransientHttp(int status)
+        {
+            return status == 0 || status == 429 || status >= 500;
+        }
+
+        private static string ApiRequest(AppConfig cfg, string method, string url, byte[] body, string contentType)
+        {
+            bool tokenRefreshed = false;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Method = method;
+                    req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
+                    req.Timeout = 60000;
+                    req.Headers["Authorization"] = "Bearer " + AccessToken(cfg);
+                    if (body != null)
+                    {
+                        req.ContentType = contentType ?? "application/octet-stream";
+                        req.ContentLength = body.Length;
+                        using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                    }
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                        return ReadBody(resp);
+                }
+                catch (WebException we)
+                {
+                    int status = we.Response == null ? 0 : (int)((HttpWebResponse)we.Response).StatusCode;
+                    if (status == 401 && !tokenRefreshed)
+                    {
+                        tokenRefreshed = true;
                         lock (tokenLock) { accessToken = ""; accessExpiry = DateTime.MinValue; }
+                        continue;
+                    }
+                    if (IsTransientHttp(status) && attempt < 3)
+                    {
+                        Thread.Sleep(700 * (attempt + 1));
                         continue;
                     }
                     string detail = ReadErrorBody(we);

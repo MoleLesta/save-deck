@@ -67,6 +67,8 @@ namespace SaveDeck
         public string CloudEmail = "";
         /// <summary>Local Google Drive for Desktop folder mirror path (no OAuth needed).</summary>
         public string CloudDrivePath = "";
+        /// <summary>External-drive mirror folder (e.g. E:\SaveDeck Backups). Empty = not set up.</summary>
+        public string ExternalMirrorPath = "";
 
         public static AppConfig Load(string path)
         {
@@ -105,6 +107,7 @@ namespace SaveDeck
                     else if (k == "cloudfolder") c.CloudFolderId = v;
                     else if (k == "cloudemail") c.CloudEmail = v;
                     else if (k == "clouddrivepath") c.CloudDrivePath = v;
+                    else if (k == "externalmirrorpath") c.ExternalMirrorPath = v;
                 }
             }
             catch { }
@@ -165,6 +168,7 @@ namespace SaveDeck
                 sb.AppendLine("cloudfolder=" + (CloudFolderId ?? ""));
                 sb.AppendLine("cloudemail=" + (CloudEmail ?? ""));
                 sb.AppendLine("clouddrivepath=" + (CloudDrivePath ?? ""));
+                sb.AppendLine("externalmirrorpath=" + (ExternalMirrorPath ?? ""));
                 // Atomic save: a crash mid-write must never truncate the settings file.
                 string tmp = path + ".tmp";
                 File.WriteAllText(tmp, sb.ToString(), Encoding.UTF8);

@@ -24,6 +24,12 @@ namespace SaveDeck
         private Label pathLabel;
         private Label countLabel;
         private Pill cloudStatusPill;
+        private Pill externalStatusPill;
+        private ModernButton externalButton;
+        private bool externalWanted;
+        private bool externalWasConnected;
+        private DateTime extStateAt = DateTime.MinValue;
+        private long extNeededBytes = -1;
         private readonly List<string> expandedProfiles = new List<string>();
         private bool expansionInitialized;
         private bool rebuildingTree;
@@ -69,7 +75,7 @@ namespace SaveDeck
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = Theme.Body;
-            ClientSize = new Size(860, 610);
+            ClientSize = new Size(860, 648);
             DoubleBuffered = true;
 
             BuildUi();
@@ -135,6 +141,24 @@ namespace SaveDeck
             cloudStatusPill.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             Controls.Add(cloudStatusPill);
 
+            Label externalLabel = new Label();
+            externalLabel.Text = "EXTERNAL DRIVE";
+            externalLabel.Font = Theme.SmallBold;
+            externalLabel.ForeColor = Theme.Faint;
+            externalLabel.BackColor = Color.Transparent;
+            externalLabel.SetBounds(24, 200, 120, 16);
+            Controls.Add(externalLabel);
+
+            externalStatusPill = new Pill();
+            externalStatusPill.SetState("External drive: checking...", Theme.Amber,
+                Theme.Tint(Theme.Amber, 22), Theme.Amber);
+            externalStatusPill.SetBounds(150, 194, 462, 26);
+            Controls.Add(externalStatusPill);
+
+            externalButton = MakeButton("Create folder & sync", ButtonKind.Secondary, Theme.Cyan, 620, 186, 216);
+            externalButton.Height = 40;
+            externalButton.Click += delegate { ExternalSetupOrSync(); };
+
             countLabel = new Label();
             countLabel.Text = "0 backups";
             countLabel.Font = Theme.Small;
@@ -145,12 +169,12 @@ namespace SaveDeck
             Controls.Add(countLabel);
 
             CardPanel listCard = new CardPanel();
-            listCard.SetBounds(24, 192, 470, 318);
+            listCard.SetBounds(24, 230, 470, 318);
             listCard.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             Controls.Add(listCard);
 
             list = new BackupTreeListView();
-            list.SetBounds(32, 200, 454, 302);
+            list.SetBounds(32, 238, 454, 302);
             list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             list.Columns.Add("", 430);
             list.Resize += delegate
@@ -165,14 +189,14 @@ namespace SaveDeck
             Controls.Add(list);
             list.BringToFront();
 
-            backupButton = MakeButton("Back up now", ButtonKind.Primary, Theme.Cyan, 24, 522, 150);
-            restoreButton = MakeButton("Restore", ButtonKind.Success, Theme.Green, 182, 522, 120);
-            deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 182, 522, 140);
-            ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 330, 522, 118);
+            backupButton = MakeButton("Back up now", ButtonKind.Primary, Theme.Cyan, 24, 560, 150);
+            restoreButton = MakeButton("Restore", ButtonKind.Success, Theme.Green, 182, 560, 120);
+            deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 182, 560, 140);
+            ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 330, 560, 118);
             restoreButton.Text = "Restore this backup";
 
             CardPanel detailCard = new CardPanel();
-            detailCard.SetBounds(514, 192, 306, 318);
+            detailCard.SetBounds(514, 230, 306, 318);
             detailCard.Accent = Theme.Tint(Theme.Green, 190);
             Controls.Add(detailCard);
             detailCard.Controls.Add(restoreButton);
@@ -208,7 +232,7 @@ namespace SaveDeck
             tips.SetToolTip(openButton, "Open the backups folder");
             tips.SetToolTip(list, "Double-click a profile to expand or collapse its backups. Click a backup to see its details; double-click a backup to restore it.");
             ModernButton closeButton = MakeButton("Close", ButtonKind.Ghost, Theme.Muted,
-                ClientSize.Width - 24 - 100, 522, 100);
+                ClientSize.Width - 24 - 100, 560, 100);
 
             backupButton.Click += delegate { BackupNow(); };
             restoreButton.Click += delegate { RestoreSelected(); };
@@ -222,7 +246,7 @@ namespace SaveDeck
             statusLabel.ForeColor = Theme.Faint;
             statusLabel.BackColor = Color.Transparent;
             statusLabel.AutoEllipsis = true;
-            statusLabel.SetBounds(24, 570, ClientSize.Width - 48, 18);
+            statusLabel.SetBounds(24, 608, ClientSize.Width - 48, 18);
             statusLabel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             Controls.Add(statusLabel);
 
@@ -605,11 +629,217 @@ namespace SaveDeck
                 tips.SetToolTip(cloudSignButton, connected
                     ? "Google Drive connected ✓ — click to disconnect"
                     : "Connect Google Drive - sign in with one click");
+            RefreshExternalUi();
             // Row labels carry per-profile cloud state; rebuild only when the cheap
             // filesystem fingerprint actually changed (the common case is unchanged).
             if (list != null && !rebuildingTree &&
                 !string.Equals(CheapFingerprint(), cheapFingerprint, StringComparison.OrdinalIgnoreCase))
                 RefreshTree();
+        }
+
+        /// <summary>
+        /// Keeps the external-drive pill/button in sync with reality: an existing mirror
+        /// folder is re-adopted when the remembered path is gone (drive letter changed),
+        /// a qualifying drive is offered for setup when none is configured, and a drive
+        /// that (re)appears triggers a background sync of missing snapshots.
+        /// </summary>
+        private void RefreshExternalUi()
+        {
+            if (externalStatusPill == null || externalButton == null) return;
+
+            try
+            {
+                string configuredPath = config.ExternalMirrorPath;
+                bool pathExists = false;
+                try { pathExists = !string.IsNullOrEmpty(configuredPath) && Directory.Exists(configuredPath); }
+                catch { }
+                if (!pathExists && !operationBusy)
+                {
+                    string found = CloudSync.FindExistingExternalMirror(manager.BackupRoot);
+                    if (found != null &&
+                        !string.Equals(found, configuredPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        config.ExternalMirrorPath = found;
+                        config.Save(AppPaths.ConfigFile);
+                    }
+                }
+            }
+            catch { }
+
+            bool configured = !string.IsNullOrEmpty(config.ExternalMirrorPath);
+            bool connected = configured && CloudSync.ExternalMirrorConnected(config, manager.BackupRoot);
+            if (connected && !externalWasConnected)
+                CloudSync.EnqueueExternalSync(config, manager.BackupRoot);
+            externalWasConnected = connected;
+
+            string text;
+            Color tone;
+            string buttonText;
+            string tip;
+            bool wanted = false;
+
+            if (configured && connected)
+            {
+                int n = CloudSync.CountExternalSnapshots(config);
+                text = "✓ External copy on " + config.ExternalMirrorPath + " — " + n +
+                       (n == 1 ? " snapshot" : " snapshots") + " mirrored.";
+                tone = Theme.Green;
+                buttonText = "Sync now";
+                wanted = true;
+                tip = "Copy any missing local backups to the external drive and remove ones deleted locally";
+            }
+            else if (configured)
+            {
+                text = "External drive not connected (" + config.ExternalMirrorPath +
+                       ") — plug it in and new backups sync there automatically.";
+                tone = Theme.Amber;
+                buttonText = "Sync now";
+                tip = "Plug the external drive in — syncing resumes automatically";
+            }
+            else
+            {
+                if (extNeededBytes < 0 || (DateTime.Now - extStateAt).TotalSeconds > 15)
+                {
+                    extNeededBytes = CloudSync.ExternalSpaceNeeded(manager.BackupRoot);
+                    extStateAt = DateTime.Now;
+                }
+                ExternalDriveInfo best = null;
+                ExternalDriveInfo first = null;
+                foreach (ExternalDriveInfo d in CloudSync.DetectExternalDrives(manager.BackupRoot))
+                {
+                    if (first == null) first = d;
+                    if (best == null && d.FreeBytes >= extNeededBytes) best = d;
+                }
+                string driveName = "";
+                if (best != null)
+                {
+                    driveName = best.Root.TrimEnd('\\');
+                    text = "External drive " + driveName + " detected (" +
+                           FileUtil.FormatBytes(best.FreeBytes) + " free) — create a folder there " +
+                           "to keep a second copy of your backups.";
+                    tone = Theme.Cyan;
+                    buttonText = "Create folder & sync";
+                    wanted = true;
+                    tip = "Creates " + Path.Combine(best.Root, CloudSync.RootFolderName) +
+                          " and copies your local backups there";
+                }
+                else if (first != null)
+                {
+                    driveName = first.Root.TrimEnd('\\');
+                    text = "External drive " + driveName + " — not enough free space (free " +
+                           FileUtil.FormatBytes(first.FreeBytes) + ", backups need about " +
+                           FileUtil.FormatBytes(extNeededBytes) + ").";
+                    tone = Theme.Amber;
+                    buttonText = "Create folder & sync";
+                    tip = "This drive does not have enough free space for a full copy of the backups";
+                }
+                else
+                {
+                    text = "No external drive detected — plug in a USB drive and a folder can be " +
+                           "created there for a second copy of your backups.";
+                    tone = Theme.Amber;
+                    buttonText = "Create folder & sync";
+                    tip = "Plug in a USB drive or external disk with enough free space";
+                }
+            }
+
+            externalStatusPill.SetState(text, tone, Theme.Tint(tone, 22), tone);
+            externalButton.Text = buttonText;
+            externalWanted = wanted;
+            externalButton.Enabled = wanted && !operationBusy && !PolledGameRunning();
+            if (tips != null) tips.SetToolTip(externalButton, tip);
+        }
+
+        private void ExternalSetupOrSync()
+        {
+            if (operationBusy) return;
+            if (ProcessUtil.GameIsRunning())
+            {
+                MessageBox.Show(this, "Close the game before syncing backups to an external drive.",
+                    "Save backups", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (string.IsNullOrEmpty(config.ExternalMirrorPath))
+            {
+                long needed = CloudSync.ExternalSpaceNeeded(manager.BackupRoot);
+                ExternalDriveInfo best = CloudSync.BestExternalDrive(manager.BackupRoot, needed);
+                if (best == null)
+                {
+                    ExternalDriveInfo first = CloudSync.FirstExternalDrive(manager.BackupRoot);
+                    MessageBox.Show(this,
+                        first == null
+                            ? "No external drive was detected.\n\nPlug in a USB drive or external disk, " +
+                              "then try again. SaveDeck offers drives other than the system drive that " +
+                              "have enough free space for a copy of the backups."
+                            : "The detected external drive (" + first.Root.TrimEnd('\\') + ") does not " +
+                              "have enough free space.\n\nFree: " + FileUtil.FormatBytes(first.FreeBytes) +
+                              "\nBackups need about: " + FileUtil.FormatBytes(needed),
+                        "External drive backup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                string folder = Path.Combine(best.Root, CloudSync.RootFolderName);
+                string driveLabel = best.Root.TrimEnd('\\');
+                if (!string.IsNullOrEmpty(best.Label)) driveLabel = best.Label + " (" + driveLabel + ")";
+                int count = CloudSync.CountLocalSnapshots(manager.BackupRoot);
+                if (MessageBox.Show(this,
+                        "Create a backup folder on the external drive and copy your local backups there?\n\n" +
+                        "Drive: " + driveLabel + "\n" +
+                        "Free space: " + FileUtil.FormatBytes(best.FreeBytes) + "\n" +
+                        "Folder: " + folder + "\n\n" +
+                        "This copies " + count + " local backup(s) (" +
+                        FileUtil.FormatBytes(CloudSync.LocalBackupsBytes(manager.BackupRoot)) + ") there. " +
+                        "New backups keep syncing automatically whenever the drive is plugged in.",
+                        "External drive backup", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+                try
+                {
+                    Directory.CreateDirectory(folder);
+                    Directory.CreateDirectory(SaveBackups.SnapshotsRoot(folder));
+                }
+                catch (Exception ex)
+                {
+                    ShowError("Creating the external folder failed", ex);
+                    return;
+                }
+                config.ExternalMirrorPath = folder;
+                config.Save(AppPaths.ConfigFile);
+                externalWasConnected = false;
+            }
+            else if (!CloudSync.ExternalMirrorConnected(config, manager.BackupRoot))
+            {
+                MessageBox.Show(this,
+                    "The external drive is not connected.\n\nPlug it in (" + config.ExternalMirrorPath +
+                    ") and press Sync now again. New backups sync automatically once it appears.",
+                    "Save backups", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            SetStatus("Syncing backups to the external drive...", Theme.Cyan);
+            Exception error;
+            operationBusy = true;
+            ExternalSyncResult result = ProgressDialog.Run<ExternalSyncResult>(this, "Syncing external drive",
+                delegate(Action<string> report)
+                {
+                    return CloudSync.SyncExternalMirror(config, manager.BackupRoot, report);
+                }, out error);
+            operationBusy = false;
+            if (error != null)
+            {
+                SetStatus("External sync failed: " + error.Message, Theme.Red);
+                ShowError("External sync failed", error);
+                RefreshExternalUi();
+                return;
+            }
+            RefreshExternalUi();
+            int total = result == null ? 0 : result.Total;
+            SetStatus(result != null && result.Copied == 0 && result.Removed == 0
+                ? "✓ External copy is already up to date (" + total + (total == 1 ? " snapshot" : " snapshots") + ")."
+                : "✓ External copy updated: " + (result == null ? 0 : result.Copied) + " copied, " +
+                  (result == null ? 0 : result.Removed) + " removed (" + total +
+                  (total == 1 ? " snapshot" : " snapshots") + " on the drive).", Theme.Green);
         }
 
         private void CloudSignInOut()
@@ -1182,7 +1412,11 @@ namespace SaveDeck
             // The old tick rebuilt every profile status (full save scans) every 4 seconds
             // even when nothing had changed.
             if (!string.Equals(CheapFingerprint(), cheapFingerprint, StringComparison.OrdinalIgnoreCase))
+            {
                 RefreshCloudUi();
+                CloudSync.EnqueueExternalSync(config, manager.BackupRoot);
+            }
+            RefreshExternalUi(); // drive plugged/unplugged detection is cheap and fingerprint-independent
             if (CloudSync.IsSignedIn(config) && cloudBackupsCache == null && !cloudFetchBusy)
                 EnsureOAuthCloudList();
 
@@ -1345,6 +1579,8 @@ namespace SaveDeck
             if (cloudSignButton != null) cloudSignButton.Enabled = !running;
             if (cloudUploadButton != null)
                 cloudUploadButton.Enabled = (CloudSync.IsSignedIn(config) || !string.IsNullOrEmpty(config.CloudDrivePath)) && !running;
+            if (externalButton != null)
+                externalButton.Enabled = externalWanted && !running && !operationBusy;
             if (running && statusLabel != null)
                 SetStatus("Close the game before backing up or restoring saves.", Theme.Amber);
             else if (!exists && !string.IsNullOrEmpty(profileName) && statusLabel != null)
