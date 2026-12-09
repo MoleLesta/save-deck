@@ -1,0 +1,9 @@
+# Build output (the exe is published as a GitHub Release asset)
+bin/
+obj/
+*.pdb
+*.user
+.vs/
+*.tmp
+Thumbs.db
+Desktop.ini

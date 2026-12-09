@@ -1,0 +1,867 @@
+// SaveDeck - wiring, config sync, profile refresh and live status.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+
+namespace SaveDeck
+{
+    public sealed partial class MainForm
+    {
+        private void WireActions()
+        {
+            browseRunnerButton.Click += BrowseRunner;
+            runnerBox.Inner.KeyDown += RunnerKeyDown;
+            runnerPill.Click += delegate { OpenRunnerPage(); };
+            runnerPill.MouseUp += RunnerPillMouseUp;
+            runnerTip = new ToolTip();
+            runnerTip.SetToolTip(runnerPill,
+                "Runner version. Click to open the release page; right-click to check again.");
+            checkUpdateButton.Click += delegate { CheckRunnerUpdates(true); };
+            installUpdateButton.Click += delegate { InstallRunnerUpdate(); };
+
+            newButton.Click += NewProfile;
+            importButton.Click += ImportProfile;
+            duplicateButton.Click += DuplicateProfile;
+            renameButton.Click += RenameProfile;
+            deleteButton.Click += DeleteProfile;
+            privateButton.Click += MakeProfilePrivate;
+            purgeButton.Click += CleanDeleted;
+
+            setActiveButton.Click += SetActiveProfile;
+            openDataButton.Click += OpenActiveFolder;
+            backupsButton.Click += OpenBackups;
+            launchButton.Click += LaunchGame;
+            list.DoubleClick += ListDoubleClick;
+            list.SelectedIndexChanged += delegate { UpdateSelectedInfo(); };
+            consoleSeg.SelectionChanged += SeriesChanged;
+            displaySeg.SelectionChanged += DisplayChanged;
+            frameGenSeg.SelectionChanged += FrameGenChanged;
+            fpsCapSelect.SelectionChanged += FpsCapChanged;
+            fpsToggle.CheckedChanged += FpsOverlayChanged;
+            mapMouseToggle.CheckedChanged += MapMouseChanged;
+            FormClosing += FormClosingHandler;
+
+            liveTimer = new Timer();
+            liveTimer.Interval = 1500;
+            liveTimer.Tick += delegate { RefreshLiveState(); MaybeSyncBackups(); };
+            liveTimer.Start();
+        }
+
+        private void SyncControlsFromConfig()
+        {
+            loading = true;
+            runnerBox.Text = manager.RunnerDir;
+            consoleSeg.SetSelectedSilent(config.SeriesX ? 0 : 1);
+            int idx = Array.IndexOf(Modes, Manager.NormalizeDisplayMode(config.DisplayMode));
+            displaySeg.SetSelectedSilent(idx < 0 ? 0 : idx);
+            frameGenSeg.SetSelectedSilent(Manager.FrameGenIndex(config.FrameGen));
+            fpsCapSelect.SetSelectedSilent(FpsCapIndexFromValue(config.FrameRateCap));
+            UpdateFrameGenUi();
+            fpsToggle.SetCheckedSilent(config.FpsOverlay);
+            mapMouseToggle.SetCheckedSilent(config.MapMouse);
+            loading = false;
+        }
+
+        private static string ModeLabel(int index)
+        {
+            if (index >= 1) return "Fullscreen (borderless)";
+            return "Windowed";
+        }
+
+        private void SeriesChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+            config.SeriesX = consoleSeg.SelectedIndex == 0;
+            SaveConfig();
+            SetStatus("Console set to " + (config.SeriesX ? "Xbox Series X" : "Xbox Series S") + ".", Theme.Cyan, false);
+        }
+
+        private void DisplayChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+            config.DisplayMode = Modes[Math.Max(0, Math.Min(Modes.Length - 1, displaySeg.SelectedIndex))];
+            SaveConfig();
+            SetStatus("Start display mode: " + ModeLabel(displaySeg.SelectedIndex) + ".", Theme.Violet, false);
+        }
+
+        private void FrameGenChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+            config.FrameGen = Manager.FrameGenFromIndex(frameGenSeg.SelectedIndex);
+            SaveConfig();
+            UpdateFrameGenUi();
+            string fg = Manager.NormalizeFrameGen(config.FrameGen);
+            SetStatus(fg == "off"
+                ? "DLSS Frame Generation off."
+                : "DLSS Frame Generation set to " + fg + ". It will apply on the next launch.",
+                fg == "off" ? Theme.Muted : Theme.Green, false);
+        }
+
+        private void FpsCapChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+            config.FrameRateCap = FpsCapValueFromIndex(fpsCapSelect.SelectedIndex);
+            SaveConfig();
+            string cap = Manager.NormalizeFrameRateCap(config.FrameRateCap);
+            SetStatus(cap == "default"
+                ? "FPS cap: default (options.ini / 60)."
+                : "FPS cap set to " + cap + " FPS. It will apply on the next launch.",
+                cap == "default" ? Theme.Muted : Theme.Cyan, false);
+        }
+
+        private static int FpsCapIndexFromValue(string value)
+        {
+            string v = Manager.NormalizeFrameRateCap(value);
+            if (v == "30") return 1;
+            if (v == "40") return 2;
+            if (v == "60") return 3;
+            if (v == "72") return 4;
+            if (v == "90") return 5;
+            if (v == "120") return 6;
+            if (v == "144") return 7;
+            if (v == "165") return 8;
+            if (v == "240") return 9;
+            return 0;
+        }
+
+        private static string FpsCapValueFromIndex(int index)
+        {
+            switch (index)
+            {
+                case 1: return "30";
+                case 2: return "40";
+                case 3: return "60";
+                case 4: return "72";
+                case 5: return "90";
+                case 6: return "120";
+                case 7: return "144";
+                case 8: return "165";
+                case 9: return "240";
+                default: return "default";
+            }
+        }
+
+        private void UpdateFrameGenUi()
+        {
+            string fg = Manager.NormalizeFrameGen(config.FrameGen);
+            FrameGenStatusInfo st = manager.GetFrameGenStatus(fg, lastGameRunning || launching);
+            frameGenStatusLabel.Text = st.Text;
+            frameGenStatusLabel.ForeColor = st.Tone;
+        }
+
+        private void FpsOverlayChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+            config.FpsOverlay = fpsToggle.Checked;
+            SaveConfig();
+            SetStatus(config.FpsOverlay
+                ? "FPS counter on. The runner draws one line in the upper-left corner; F9 cycles it in game."
+                : "FPS counter off.", Theme.Green, false);
+        }
+
+        private void MapMouseChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+            config.MapMouse = mapMouseToggle.Checked;
+            SaveConfig();
+            SetStatus(config.MapMouse
+                ? "Map mouse on: the world-map cursor follows the mouse."
+                : "Map mouse off: the world-map cursor is hidden and map mouse controls are disabled.",
+                config.MapMouse ? Theme.Cyan : Theme.Amber, false);
+        }
+
+        private void SaveConfig()
+        {
+            config.Save(AppPaths.ConfigFile);
+        }
+
+        private string RunnerBaseLabel()
+        {
+            if (runnerInfo == null || !runnerInfo.Found) return "Runner not found";
+            if (runnerInfo.Version.Length == 0) return "Runner version unknown";
+            string label = "Runner " + runnerInfo.DisplayVersion;
+            if (runnerInfo.Channel.Length > 0) label += "  -  " + runnerInfo.Channel;
+            else if (runnerInfo.FlavorLabel.Length > 0) label += "  -  " + runnerInfo.FlavorLabel;
+            return label;
+        }
+
+        private string RunnerShortLabel()
+        {
+            if (runnerInfo == null || !runnerInfo.Found) return "Runner not found";
+            if (runnerInfo.Version.Length == 0) return "Runner version unknown";
+            return "Runner " + runnerInfo.DisplayVersion;
+        }
+
+        private void SetRunnerStatus(string text, Color tone)
+        {
+            if (runnerStatusLabel == null) return;
+            runnerStatusLabel.Text = text;
+            runnerStatusLabel.ForeColor = tone;
+        }
+
+        private void RefreshRunnerInfo()
+        {
+            runnerInfo = RunnerUpdates.Detect(manager.RunnerDir);
+            runnerUpdate = null;
+
+            string baseLabel = RunnerBaseLabel();
+            if (runnerInfo == null || !runnerInfo.Found)
+            {
+                runnerPill.SetState("Runner not found", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
+                SetRunnerStatus("Runner not found", Theme.Amber);
+            }
+            else if (runnerInfo.Version.Length == 0)
+            {
+                runnerPill.SetState("Runner version unknown", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
+                SetRunnerStatus("Runner version unknown", Theme.Amber);
+            }
+            else
+            {
+                runnerPill.SetState(baseLabel, Theme.Cyan, Theme.Tint(Theme.Cyan, 22), Theme.Cyan);
+                SetRunnerStatus("Runner " + runnerInfo.DisplayVersion + " - checking...", Theme.Muted);
+            }
+            runnerPill.Visible = true;
+
+            bool canCheck = runnerInfo != null && runnerInfo.Found && runnerInfo.Version.Length > 0;
+            checkUpdateButton.Visible = canCheck;
+            checkUpdateButton.Enabled = canCheck;
+            checkUpdateButton.Text = "Check update";
+            installUpdateButton.Visible = canCheck;
+            installUpdateButton.Enabled = false;
+            installUpdateButton.Text = "Update runner";
+
+            if (runnerInfo != null)
+            {
+                string tip = runnerInfo.Version.Length > 0 ? "Local runner " + runnerInfo.DisplayVersion : "Runner";
+                if (runnerInfo.Channel.Length > 0) tip += "  (" + runnerInfo.Channel + ")";
+                else if (runnerInfo.FlavorLabel.Length > 0) tip += "  (" + runnerInfo.FlavorLabel + ")";
+                if (runnerInfo.Branch.Length > 0)
+                {
+                    tip += "\nBranch: " + runnerInfo.Branch;
+                    if (runnerInfo.Commit.Length > 0)
+                        tip += " @ " + runnerInfo.Commit.Substring(0, Math.Min(10, runnerInfo.Commit.Length));
+                }
+                if (runnerInfo.RepoUrl.Length > 0) tip += "\n" + runnerInfo.RepoUrl;
+                tip += "\nClick to open the release page; right-click to check again.";
+                runnerTip.SetToolTip(runnerPill, tip);
+            }
+            LayoutHeader();
+        }
+
+        private void CheckRunnerUpdates()
+        {
+            CheckRunnerUpdates(false);
+        }
+
+        private void CheckRunnerUpdates(bool manual)
+        {
+            if (updateCheckBusy) return;
+            if (runnerInfo == null || !runnerInfo.Found || runnerInfo.Version.Length == 0)
+            {
+                if (manual)
+                    SetStatus("The runner version is unknown, so updates cannot be checked.", Theme.Amber, false);
+                return;
+            }
+
+            updateCheckBusy = true;
+            updateCheckManual = manual;
+            RunnerInfo info = runnerInfo;
+            string label = "Runner " + info.DisplayVersion + "  -  checking...";
+            runnerPill.SetState(label, Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
+            SetRunnerStatus(RunnerShortLabel() + " - checking...", Theme.Muted);
+            checkUpdateButton.Enabled = false;
+            installUpdateButton.Enabled = false;
+            LayoutHeader();
+
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                RunnerUpdate update = RunnerUpdates.Check(info);
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        updateCheckBusy = false;
+                        if (!object.ReferenceEquals(runnerInfo, info)) return;
+                        ApplyRunnerUpdate(update);
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void ApplyRunnerUpdate(RunnerUpdate update)
+        {
+            runnerUpdate = update;
+            if (update == null || runnerInfo == null) return;
+
+            if (update.Failed)
+            {
+                string label = "Runner " + runnerInfo.DisplayVersion;
+                if (runnerInfo.Channel.Length > 0) label += "  -  " + runnerInfo.Channel;
+                else if (runnerInfo.FlavorLabel.Length > 0) label += "  -  " + runnerInfo.FlavorLabel;
+                runnerPill.SetState(label, Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
+                SetRunnerStatus(RunnerShortLabel() + " - check failed", Theme.Amber);
+                runnerTip.SetToolTip(runnerPill,
+                    "Could not check GitHub for updates:\n" + update.Error +
+                    "\nClick to open the runner page; right-click to retry.");
+                checkUpdateButton.Enabled = true;
+                checkUpdateButton.Text = "Check update";
+                installUpdateButton.Enabled = false;
+                installUpdateButton.Text = "Update runner";
+                if (updateCheckManual)
+                    SetStatus("Could not check runner updates: " + update.Error, Theme.Amber, false);
+            }
+            else if (update.IsNewer)
+            {
+                string tag = update.LatestTag.Length > 0 ? update.LatestTag : update.LatestVersion;
+                runnerPill.SetState("Runner " + tag + " available",
+                    Theme.Amber, Theme.Tint(Theme.Amber, 26), Theme.Amber);
+                SetRunnerStatus(RunnerShortLabel() + " - " + tag + " ready", Theme.Amber);
+                string tip = "Update available: " + (update.ReleaseName.Length > 0 ? update.ReleaseName : tag) +
+                    "\nYou have " + runnerInfo.DisplayVersion + "; latest is " + tag +
+                    "\nPackage: " + update.PackageLabel +
+                    (update.PackageNote.Length > 0 ? "\n" + update.PackageNote : "") +
+                    "\nPress \"Install " + tag + "\" to install, or click the pill to open the release page.";
+                runnerTip.SetToolTip(runnerPill, tip);
+                checkUpdateButton.Enabled = true;
+                checkUpdateButton.Text = "Check update";
+                installUpdateButton.Enabled = update.InstallAsset != null;
+                installUpdateButton.Text = update.InstallAsset != null ? "Install " + tag : "No package";
+                SetStatus("Runner update available: " + tag + "  -  you have " + runnerInfo.DisplayVersion +
+                    ". Press \"Install " + tag + "\" to install it.", Theme.Amber, false);
+            }
+            else
+            {
+                string label = "Runner " + runnerInfo.DisplayVersion + "  -  up to date";
+                runnerPill.SetState(label, Theme.Green, Theme.Tint(Theme.Green, 20), Theme.Green);
+                string latest = update.LatestTag.Length > 0 ? update.LatestTag : "latest";
+                SetRunnerStatus(RunnerShortLabel() + " - latest (" + latest + ")", Theme.Green);
+                runnerTip.SetToolTip(runnerPill,
+                    "Latest GitHub release: " + (update.LatestTag.Length > 0 ? update.LatestTag : "unknown") +
+                    "\nClick to open the release page; right-click to check again.");
+                checkUpdateButton.Enabled = true;
+                checkUpdateButton.Text = "Check update";
+                installUpdateButton.Enabled = false;
+                installUpdateButton.Text = "Up to date";
+                if (updateCheckManual)
+                    SetStatus("The runner is up to date at " + runnerInfo.DisplayVersion + ".", Theme.Green, false);
+            }
+            LayoutHeader();
+        }
+
+        private void InstallRunnerUpdate()
+        {
+            if (updateCheckBusy) return;
+            if (runnerUpdate == null || runnerUpdate.InstallAsset == null || !runnerUpdate.IsNewer)
+            {
+                SetStatus("No installable update is ready. Press \"Check update\" first.", Theme.Amber, false);
+                return;
+            }
+            if (ProcessUtil.GameIsRunning())
+            {
+                MessageBox.Show(this,
+                    "Close the runner and the game before updating the runner.",
+                    "Update runner", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (ProcessUtil.OtherProfileToolRunning())
+            {
+                MessageBox.Show(this,
+                    "Close the other profile tool before updating the runner.",
+                    "Update runner", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            RunnerAsset asset = runnerUpdate.InstallAsset;
+            string flavor = asset.Flavor == "amd" ? "AMD" : asset.Flavor == "linux" ? "Linux" : "NVIDIA";
+            string oldVersion = runnerInfo.DisplayVersion;
+            string newVersion = runnerUpdate.LatestTag.Length > 0
+                ? runnerUpdate.LatestTag : "v" + runnerUpdate.LatestVersion;
+            string text = "Update the runner in place?\n\n" +
+                "Folder:\n" + manager.RunnerDir + "\n\n" +
+                "Installed: " + oldVersion +
+                (runnerInfo.FlavorLabel.Length > 0 ? " (" + runnerInfo.FlavorLabel + ")" : "") + "\n" +
+                "Latest: " + newVersion + " (" + flavor + ")\n" +
+                "Package: " + asset.Name + " - " + asset.DisplaySize + "\n" +
+                (runnerUpdate.PackageNote.Length > 0 ? runnerUpdate.PackageNote + "\n" : "") +
+                "\nProfiles, saves, the data junction, cache, mods, options.ini and game-dir.txt " +
+                "stay untouched. A backup of the old runner files is kept.\n\nContinue?";
+
+            if (MessageBox.Show(this, text, "Update runner",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+            Exception failure;
+            RunnerInstallResult result = ProgressDialog.Run<RunnerInstallResult>(this,
+                "Updating runner",
+                delegate(Action<string> report)
+                {
+                    return RunnerInstaller.Install(manager.RunnerDir, runnerInfo, runnerUpdate, report);
+                }, out failure);
+
+            if (failure != null)
+            {
+                RunnerInstallException installError = failure as RunnerInstallException;
+                string message = failure.Message;
+                if (installError != null && installError.RolledBack)
+                    message += "\n\nThe previous runner files are back in place.";
+                MessageBox.Show(this, message, "Runner update failed",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                SetStatus("Runner update failed. The current runner was left unchanged.", Theme.Amber, false);
+                RefreshRunnerInfo();
+                CheckRunnerUpdates(false);
+                return;
+            }
+            if (result == null || !result.Ok)
+            {
+                MessageBox.Show(this, "The runner update did not complete.", "Runner update failed",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                RefreshRunnerInfo();
+                return;
+            }
+
+            string installed = result.NewVersion.Length > 0 ? "v" + result.NewVersion : newVersion;
+            RefreshRunnerInfo();
+            SetStatus("Runner updated to " + installed + ". First launch may recompile shaders.", Theme.Green, false);
+            MessageBox.Show(this,
+                "Runner updated to " + installed + ".\n\nProfiles and saves were not touched." +
+                (result.BackupPath.Length > 0 ? "\nBackup of the old runner: " + result.BackupPath : "") +
+                "\n\nThe first launch after a shader-heavy update may take several minutes.",
+                "Runner updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            CheckRunnerUpdates(false);
+            RefreshProfiles(config.ActiveProfile);
+        }
+
+        private void RunnerPillMouseUp(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right) CheckRunnerUpdates();
+        }
+
+        private void OpenRunnerPage()
+        {
+            string url = runnerUpdate != null && runnerUpdate.ReleaseUrl.Length > 0
+                ? runnerUpdate.ReleaseUrl
+                : runnerInfo != null && runnerInfo.RepoUrl.Length > 0
+                    ? runnerInfo.RepoUrl
+                    : "";
+            if (url.Length == 0)
+            {
+                SetStatus("No update page is configured for this runner.", Theme.Amber, false);
+                return;
+            }
+            try { Process.Start(url); }
+            catch (Exception ex) { ShowError("Open runner page", ex); }
+        }
+
+        private void SetStatus(string text)
+        {
+            SetStatus(text, Theme.Cyan, false);
+        }
+
+        private void SetStatus(string text, Color tone, bool busy)
+        {
+            if (statusBar != null) statusBar.SetStatus(text, tone, busy);
+        }
+
+        private void RefreshProfiles(string selectName)
+        {
+            string keep = selectName;
+            if (keep == null)
+            {
+                ProfileInfo current = SelectedProfile();
+                if (current != null) keep = current.Name;
+            }
+
+            List<ProfileInfo> profiles = manager.ListProfiles();
+            string active = manager.ActiveProfile();
+            if (!string.IsNullOrEmpty(active)) config.ActiveProfile = active;
+
+            list.BeginUpdate();
+            try
+            {
+                list.Items.Clear();
+                foreach (ProfileInfo pi in profiles)
+                {
+                    ListViewItem item = new ListViewItem(pi.Name);
+                    item.SubItems.Add(pi.IsActive ? "Yes" : "");
+                    item.SubItems.Add(pi.HasTitle
+                        ? (pi.SavesBroken ? "Broken" : pi.IsShared ? "Shared" : pi.HasSaves ? (pi.SavesHaveFiles ? "Yes" : "Empty") : "No")
+                        : "-");
+                    item.SubItems.Add(pi.HasTitle
+                        ? (pi.StorageBroken ? "Broken" : pi.IsShared ? "Shared" : pi.HasStorage ? (pi.StorageHaveFiles ? "Yes" : "Empty") : "No")
+                        : "-");
+                    item.SubItems.Add(pi.SizeText);
+                    item.SubItems.Add(pi.NewestStoryTime != DateTime.MinValue
+                        ? pi.NewestStoryShort
+                        : (pi.NewestSaveTime != DateTime.MinValue
+                            ? pi.NewestSaveShort
+                            : (pi.Modified == DateTime.MinValue ? "" : pi.Modified.ToString("yyyy-MM-dd HH:mm"))));
+                    item.ToolTipText = pi.NewestStoryTime != DateTime.MinValue
+                        ? "Story: " + pi.NewestStoryText +
+                          (pi.NewestPlayerTime != DateTime.MinValue ? "   Player: " + pi.NewestPlayerText : "")
+                        : (pi.NewestSaveTime != DateTime.MinValue ? "Newest: " + pi.NewestSaveText : "");
+                    item.Tag = pi;
+                    list.Items.Add(item);
+                }
+            }
+            finally
+            {
+                list.EndUpdate();
+            }
+
+            int count = profiles.Count;
+            countPill.SetState(count + (count == 1 ? " PROFILE" : " PROFILES"),
+                Theme.Cyan, Theme.Tint(Theme.Cyan, 22), Theme.Cyan);
+            purgeButton.Visible = manager.RetiredProfiles().Count > 0;
+            UpdateActiveCard(profiles, active);
+
+            ListViewItem toSelect = null;
+            if (!string.IsNullOrEmpty(keep))
+            {
+                foreach (ListViewItem item in list.Items)
+                {
+                    ProfileInfo pi = (ProfileInfo)item.Tag;
+                    if (string.Equals(pi.Name, keep, StringComparison.OrdinalIgnoreCase))
+                    {
+                        toSelect = item;
+                        break;
+                    }
+                }
+            }
+            if (toSelect == null && list.Items.Count > 0) toSelect = list.Items[0];
+            if (toSelect != null)
+            {
+                toSelect.Selected = true;
+                toSelect.Focused = true;
+                list.EnsureVisible(toSelect.Index);
+            }
+
+            // Fill every row's size on a worker (not just the selected one), so the table
+            // never sits on "..." for unselected profiles.
+            ProfileInfo[] snapshot = profiles.ToArray();
+            int sizeTokenNow = ++sizesToken;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                foreach (ProfileInfo sp in snapshot)
+                {
+                    if (sp == null || sp.TitleDir == null) continue;
+                    long sz = 0;
+                    try
+                    {
+                        sz = FileUtil.DirectorySize(Path.Combine(sp.TitleDir, "saves")) +
+                             FileUtil.DirectorySize(Path.Combine(sp.TitleDir, "storage"));
+                    }
+                    catch { continue; }
+                    try
+                    {
+                        BeginInvoke(new MethodInvoker(delegate
+                        {
+                            if (sizeTokenNow != sizesToken) return;
+                            sp.SizeBytes = sz;
+                            ListViewItem it = FindItem(sp);
+                            if (it != null && it.SubItems.Count > 4) it.SubItems[4].Text = sp.SizeText;
+                            if (string.Equals(sp.Name, manager.ActiveProfile(), StringComparison.OrdinalIgnoreCase))
+                                activeSizeLabel.Text = "Save data: " + SaveDataText(sp) + NewestSaveSuffix(sp);
+                        }));
+                    }
+                    catch { }
+                }
+            });
+
+            SetStatus(count + " profile(s). Active: " + (string.IsNullOrEmpty(active) ? "none" : active),
+                string.IsNullOrEmpty(active) ? Theme.Amber : Theme.Green, false);
+            SaveConfig();
+            UpdateFrameGenUi();
+            RefreshLiveState();
+        }
+
+        private static void SetDataPill(Pill pill, string label, bool exists, bool hasFiles, bool broken, bool linked)
+        {
+            string text;
+            Color tone;
+            if (broken)
+            {
+                text = label + " BROKEN";
+                tone = Theme.Red;
+            }
+            else if (!exists)
+            {
+                text = label + " MISSING";
+                tone = Theme.Amber;
+            }
+            else if (linked)
+            {
+                text = label + " LINKED";
+                tone = Theme.Violet;
+            }
+            else if (hasFiles)
+            {
+                text = label + " READY";
+                tone = Theme.Green;
+            }
+            else
+            {
+                text = label + " EMPTY";
+                tone = Theme.Amber;
+            }
+            pill.SetState(text, tone, Theme.Tint(tone, 20), tone);
+        }
+
+        private static string SaveDataText(ProfileInfo pi)
+        {
+            string text = pi.SizeText;
+            if (pi.SavesBroken) return text + "  -  saves link is broken";
+            if (!pi.HasSaves) return text + "  -  no saves folder (a new save will start)";
+            if (!pi.SavesHaveFiles) return text + "  -  saves folder is empty (a new save will start)";
+            if (pi.IsShared) return text + "  -  shared with \"" + pi.SharedWith + "\" (not a separate save)";
+            if (pi.StorageBroken) return text + "  -  storage link is broken";
+            if (!pi.HasStorage) return text + "  -  storage folder is missing";
+            if (!pi.StorageHaveFiles) return text + "  -  storage is empty";
+            if (pi.IsLinked) return text + "  -  linked, not a private copy";
+            return text;
+        }
+
+        /// <summary>
+        /// Shows story progress separately from the small Player write, or the folder time
+        /// when no save file exists.
+        /// </summary>
+        private static string NewestSaveSuffix(ProfileInfo pi)
+        {
+            if (pi == null) return "";
+            string suffix = "";
+            if (pi.NewestStoryTime != DateTime.MinValue)
+                suffix = "  -  story " + pi.NewestStoryText;
+            if (pi.NewestPlayerTime != DateTime.MinValue &&
+                pi.NewestPlayerTime != pi.NewestStoryTime)
+                suffix += "  -  player " + pi.NewestPlayerText;
+            if (suffix.Length > 0) return suffix;
+            if (pi.NewestSaveTime != DateTime.MinValue) return "  -  newest " + pi.NewestSaveText;
+            if (pi.Modified != DateTime.MinValue) return "  -  updated " + pi.Modified.ToString("yyyy-MM-dd HH:mm");
+            return "";
+        }
+
+        private static string ProfileStateLine(ProfileInfo pi)
+        {
+            if (pi.SavesBroken) return "saves link is broken";
+            if (!pi.HasTitle) return "no save folder";
+            if (!pi.HasSaves) return "saves folder missing";
+            if (!pi.SavesHaveFiles) return "saves folder is empty (new game)";
+            if (pi.IsShared) return "shared with \"" + pi.SharedWith + "\" (not a separate save)";
+            if (pi.StorageBroken) return "save ready, storage link broken";
+            if (!pi.HasStorage) return "save ready, storage missing";
+            if (!pi.StorageHaveFiles) return "save ready, storage empty";
+            if (pi.IsLinked) return "linked save (shared with another folder)";
+            return "save ready";
+        }
+
+        private void UpdateActiveCard(List<ProfileInfo> profiles, string active)
+        {
+            ProfileInfo pi = null;
+            if (!string.IsNullOrEmpty(active))
+            {
+                foreach (ProfileInfo p in profiles)
+                    if (string.Equals(p.Name, active, StringComparison.OrdinalIgnoreCase)) { pi = p; break; }
+            }
+
+            if (string.IsNullOrEmpty(active))
+            {
+                activeLabel.Text = "No active profile";
+                activeAvatar.Text = "?";
+                activeAvatar.Accent = Theme.Faint;
+                activePathLabel.Text = "Choose a profile and press Use selected.";
+                activeStatePill.SetState("NOT LINKED", Theme.Amber, Theme.Tint(Theme.Amber, 22), Theme.Amber);
+                savesPill.SetState("SAVES -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
+                storagePill.SetState("STORAGE -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
+                activeSizeLabel.Text = "";
+                activeHeaderPill.SetState("NO ACTIVE PROFILE", Theme.Amber, Theme.Tint(Theme.Amber, 22), Theme.Amber);
+            }
+            else
+            {
+                activeLabel.Text = active;
+                activeAvatar.Text = active;
+                Color tone = Theme.NameColor(active);
+                activeAvatar.Accent = tone;
+                string runnerName = Path.GetFileName(manager.RunnerDir.TrimEnd('\\'));
+                activePathLabel.Text = (runnerName.Length == 0 ? "data" : runnerName + "\\data") + "  ->  profiles\\" + active +
+                    (pi != null && pi.IsShared ? "  (shared with " + pi.SharedWith + ")"
+                        : pi != null && pi.IsLinked ? "  (linked)" : "");
+                Color linkTone = pi != null && pi.IsShared ? Theme.Red
+                    : pi != null && pi.IsLinked ? Theme.Violet
+                    : pi != null && pi.SaveReady ? Theme.Green : Theme.Amber;
+                activeStatePill.SetState(pi != null && pi.IsShared ? "SHARED"
+                    : pi != null && pi.IsLinked ? "LINKED" : "ACTIVE", linkTone,
+                    Theme.Tint(linkTone, 22), linkTone);
+
+                bool hasTitle = pi != null && pi.HasTitle;
+                if (!hasTitle)
+                {
+                    savesPill.SetState("SAVES ?", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
+                    storagePill.SetState("STORAGE ?", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
+                }
+                else
+                {
+                    SetDataPill(savesPill, "SAVES", pi.HasSaves, pi.SavesHaveFiles, pi.SavesBroken,
+                        pi.SavesLinked || pi.TitleLinked || pi.IsShared);
+                    SetDataPill(storagePill, "STORAGE", pi.HasStorage, pi.StorageHaveFiles, pi.StorageBroken,
+                        pi.StorageLinked || pi.TitleLinked || pi.IsShared);
+                }
+                activeSizeLabel.Text = (pi == null ? "" : "Save data: " + SaveDataText(pi)) +
+                    NewestSaveSuffix(pi);
+                activeHeaderPill.SetState("ACTIVE: " + active.ToUpperInvariant(), tone, Theme.Tint(tone, 22), tone);
+            }
+
+            activeStatePill.Width = Math.Min(140, Math.Max(96, activeStatePill.PreferredWidth()));
+            savesPill.Width = 138;
+            storagePill.Width = 160;
+            LayoutHeader();
+        }
+
+        /// <summary>
+        /// Every ~30 seconds, when the game is not running, catch saves changed outside the app
+        /// and copy them to the isolated backup folder. Unchanged profiles are skipped.
+        /// </summary>
+        private void MaybeSyncBackups()
+        {
+            if (++syncTicks < 20) return;
+            syncTicks = 0;
+            if (!config.BackupsEnabled || launching || gameProcess != null) return;
+            SyncAllBackups("auto sync", true);
+        }
+
+        private void RefreshLiveState()
+        {
+            bool game = false;
+            bool tools = false;
+            try { ProcessUtil.RunningState(out game, out tools); } catch { }
+            lastGameRunning = game;
+
+            gamePill.SetState(game ? "GAME RUNNING" : "GAME IDLE",
+                game ? Theme.Red : Theme.Green,
+                Theme.Tint(game ? Theme.Red : Theme.Green, 22),
+                game ? Theme.Red : Theme.Green);
+            gamePill.Width = Math.Min(200, Math.Max(96, gamePill.PreferredWidth()));
+
+            toolPill.Visible = tools;
+            toolPillOn = tools;
+            if (tools)
+            {
+                toolPill.SetState("OTHER TOOL RUNNING", Theme.Amber, Theme.Tint(Theme.Amber, 22), Theme.Amber);
+                toolPill.Width = Math.Min(260, Math.Max(130, toolPill.PreferredWidth()));
+            }
+
+            bool locked = game || launching;
+            setActiveButton.Enabled = !locked;
+            importButton.Enabled = !locked;
+            duplicateButton.Enabled = !locked;
+            renameButton.Enabled = !locked;
+            deleteButton.Enabled = !locked;
+            privateButton.Enabled = !locked;
+            purgeButton.Enabled = !game;
+
+            launchButton.Text = game ? "Game is running" : "Launch game";
+            if (!launching) launchButton.Enabled = !game;
+
+            if (game)
+            {
+                activeHint.Text = "Close the game to switch profiles or edit saves.";
+                activeHint.ForeColor = Theme.Amber;
+            }
+            else
+            {
+                activeHint.Text = "Switching repoints the runner data folder. Close the game first.";
+                activeHint.ForeColor = Theme.Faint;
+            }
+
+            UpdateFrameGenUi();
+            LayoutHeader();
+        }
+
+        private ProfileInfo SelectedProfile()
+        {
+            if (list.SelectedItems.Count == 0) return null;
+            return list.SelectedItems[0].Tag as ProfileInfo;
+        }
+
+        private void UpdateSelectedInfo()
+        {
+            ProfileInfo pi = SelectedProfile();
+            if (pi == null) return;
+            Color tone = pi.SavesBroken || pi.IsShared ? Theme.Red : pi.IsLinked ? Theme.Violet : pi.SaveReady ? Theme.Cyan : Theme.Amber;
+            SetStatus(pi.Name + "  -  " + ProfileStateLine(pi) + "  -  " + pi.Dir, tone, false);
+            int token = ++sizeToken;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                long size = 0;
+                try
+                {
+                    if (pi.TitleDir != null)
+                        size = FileUtil.DirectorySize(Path.Combine(pi.TitleDir, "saves")) +
+                               FileUtil.DirectorySize(Path.Combine(pi.TitleDir, "storage"));
+                }
+                catch { }
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        if (token != sizeToken) return;
+                        pi.SizeBytes = size;
+                        ListViewItem item = FindItem(pi);
+                        if (item != null) item.SubItems[4].Text = pi.SizeText;
+                        if (SelectedProfile() == pi)
+                            SetStatus(pi.Name + "  -  " + SaveDataText(pi) + NewestSaveSuffix(pi) + "  -  " + pi.Dir,
+                                pi.SavesBroken || pi.IsShared ? Theme.Red : pi.IsLinked ? Theme.Violet : pi.SaveReady ? Theme.Cyan : Theme.Amber, false);
+                        if (string.Equals(pi.Name, manager.ActiveProfile(), StringComparison.OrdinalIgnoreCase))
+                            activeSizeLabel.Text = "Save data: " + SaveDataText(pi) + NewestSaveSuffix(pi);
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private ListViewItem FindItem(ProfileInfo pi)
+        {
+            foreach (ListViewItem item in list.Items)
+            {
+                ProfileInfo other = item.Tag as ProfileInfo;
+                if (other != null && string.Equals(other.Name, pi.Name, StringComparison.OrdinalIgnoreCase))
+                    return item;
+            }
+            return null;
+        }
+
+        private void SelectProfile(string name)
+        {
+            foreach (ListViewItem item in list.Items)
+            {
+                ProfileInfo pi = (ProfileInfo)item.Tag;
+                if (string.Equals(pi.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    item.Selected = true;
+                    item.Focused = true;
+                    list.EnsureVisible(item.Index);
+                    return;
+                }
+            }
+        }
+
+        private void ShowError(string title, Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        private string AskName(string title, string label, string initial)
+        {
+            string name = PromptDialog.Ask(this, title, label, initial);
+            if (name == null) return null;
+            string error;
+            if (!Manager.IsValidProfileName(name, out error))
+            {
+                MessageBox.Show(this, error, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return null;
+            }
+            return name.Trim();
+        }
+    }
+}

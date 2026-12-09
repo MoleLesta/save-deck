@@ -1,0 +1,792 @@
+// Sandbox self-test for SaveDeck core logic. Not part of the shipped app.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+
+namespace SaveDeck
+{
+    internal static class SelfTest
+    {
+        private static int passed = 0;
+        private static int failed = 0;
+
+        private static void Check(bool ok, string what)
+        {
+            if (ok) { passed++; Console.WriteLine("  ok   " + what); }
+            else { failed++; Console.WriteLine("  FAIL " + what); }
+        }
+
+        private static void Write(string path, string text)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, text);
+        }
+
+        private static void Main()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "cnf-selftest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                Run(root);
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                Console.WriteLine("  EXCEPTION " + ex);
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+            }
+            Console.WriteLine();
+            Console.WriteLine(passed + " passed, " + failed + " failed");
+            Environment.Exit(failed == 0 ? 0 : 1);
+        }
+
+        private static void Run(string root)
+        {
+            string runner = Path.Combine(root, "runner");
+            string profiles = Path.Combine(runner, "profiles");
+            string data = Path.Combine(runner, "data");
+            string id = "7952987A";
+
+            Write(Path.Combine(runner, "bin", "larp.exe"), "stub");
+            Write(Path.Combine(runner, "options.ini"), "frame_rate = 60\nstream_budget = default\n");
+            Write(Path.Combine(runner, "game-dir.txt"), Path.Combine(root, "game"));
+            Write(Path.Combine(root, "game", "game_scarlett_master.exe"), "stub");
+
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "alpha-save");
+            Write(Path.Combine(profiles, "Alpha", id, "storage", "blob.dat"), "alpha-storage");
+            Write(Path.Combine(profiles, "Alpha", id, "settings.ini"), "shared-settings-v1");
+            Write(Path.Combine(profiles, "Beta", id, "saves", "slot1", "save.dat"), "beta-save");
+            Write(Path.Combine(profiles, "Beta", id, "storage", "blob.dat"), "beta-storage");
+
+            Junction.Create(data, Path.Combine(profiles, "Alpha"));
+
+            AppConfig cfg = new AppConfig();
+            cfg.RunnerDir = runner;
+            cfg.TitleId = id;
+            Manager m = new Manager(cfg);
+
+            Console.WriteLine("Detection and listing");
+            Check(m.IsReady, "runner detected (bin/larp.exe)");
+            Check(m.TitleId == id, "title id kept as " + id);
+            Check(m.ActiveProfile() == "Alpha", "active profile read from junction = Alpha");
+            List<ProfileInfo> list = m.ListProfiles();
+            Check(list.Count == 2, "two profiles listed");
+            Check(list[0].Name == "Alpha" && list[0].IsActive, "active profile sorted first");
+            Check(list[0].HasSaves && list[0].HasStorage, "profile contents detected");
+
+            Console.WriteLine("Newest save reporting");
+            string alphaSaves = Path.Combine(profiles, "Alpha", id, "saves");
+            string sarcDir = Path.Combine(alphaSaves, "slot1", "guid", "SARC0015~deadbeef", "v1961");
+            string playerDir = Path.Combine(alphaSaves, "slot1", "guid", "Player~cafe", "v3");
+            Write(Path.Combine(sarcDir, "0"), "sarc");
+            Write(Path.Combine(playerDir, "0"), "player");
+            File.SetLastWriteTime(Path.Combine(sarcDir, "0"), new DateTime(2026, 12, 6, 22, 35, 41));
+            DateTime playerTime = DateTime.Now.AddMinutes(5);
+            File.SetLastWriteTime(Path.Combine(playerDir, "0"), playerTime);
+            ProfileInfo alphaInfo = m.GetProfile("Alpha");
+            Check(alphaInfo.NewestSaveName == "Player" && alphaInfo.NewestSaveVersion == "v3",
+                "newest save picks the most recently written container and strips its hash");
+            Check(Math.Abs((alphaInfo.NewestSaveTime - playerTime).TotalSeconds) < 2,
+                "newest save reports the exact write time");
+            Check(alphaInfo.NewestStoryName == "SARC0015" && alphaInfo.NewestStoryVersion == "v1961",
+                "newest story save is tracked separately from the newer Player write");
+            Check(alphaInfo.NewestPlayerName == "Player" && alphaInfo.NewestPlayerVersion == "v3",
+                "newest player write is tracked separately from story progress");
+            // Remove the synthetic save tree so later file-count checks stay exact.
+            try { Directory.Delete(Path.Combine(alphaSaves, "slot1", "guid"), true); } catch { }
+
+            string deletedRunner = Path.Combine(root, "deleted-runner");
+            Check(Runners.Detect(deletedRunner) == deletedRunner,
+                "configured runner path is kept after its folder is deleted");
+            Check(Runners.Detect("") != "",
+                "an empty setting still auto-detects a runner");
+            Check(Array.IndexOf(Runners.Candidates(),
+                    Path.Combine(AppPaths.LocalAppData, "CNF-Larp-AMD")) >= 0,
+                "runner detection includes the CNF-Larp-AMD install folder");
+
+            Console.WriteLine("Switching");
+            m.SetActive("Beta");
+            Check(m.ActiveProfile() == "Beta", "data junction now points at Beta");
+            Check(File.ReadAllText(Path.Combine(data, id, "saves", "slot1", "save.dat")) == "beta-save",
+                "reading through data returns Beta's save");
+            Check(Directory.Exists(Path.Combine(profiles, "Alpha", id, "saves", "slot1")),
+                "switching did not delete the old profile");
+            Check(File.Exists(Path.Combine(profiles, "Beta", id, "settings.ini")) &&
+                  File.ReadAllText(Path.Combine(profiles, "Beta", id, "settings.ini")) == "shared-settings-v1",
+                "settings.ini carried into the newly activated profile");
+
+            File.WriteAllText(Path.Combine(profiles, "Beta", id, "settings.ini"), "shared-settings-v2");
+            m.SetActive("Alpha");
+            Check(File.ReadAllText(Path.Combine(profiles, "Alpha", id, "settings.ini")) == "shared-settings-v2",
+                "latest settings.ini carried back, so graphics settings stay shared");
+            m.SetActive("Beta");
+
+            Console.WriteLine("Import (with junctioned storage, settings.ini and temp)");
+            string realStorage = Path.Combine(root, "real-storage");
+            Write(Path.Combine(realStorage, "cloud", "data.bin"), "cloud-data");
+            string srcTitle = Path.Combine(root, "src", id);
+            Write(Path.Combine(srcTitle, "saves", "0009000000000001", "player.bin"), "imported-save");
+            Junction.Create(Path.Combine(srcTitle, "storage"), realStorage);
+            Write(Path.Combine(srcTitle, "settings.ini"), "must-not-copy");
+            Write(Path.Combine(srcTitle, "temp", "junk.tmp"), "must-not-copy");
+            Write(Path.Combine(srcTitle, "crashes.log"), "must-not-copy");
+
+            string found = Manager.FindImportTitle(Path.Combine(root, "src"), id);
+            Check(found == srcTitle, "import source found from parent folder");
+
+            ImportResult imp = m.Import(Path.Combine(root, "src"), "Imported", null);
+            string impTitle = Path.Combine(profiles, "Imported", id);
+            Check(File.ReadAllText(Path.Combine(impTitle, "saves", "0009000000000001", "player.bin")) == "imported-save",
+                "saves merged");
+            Check(File.ReadAllText(Path.Combine(impTitle, "storage", "cloud", "data.bin")) == "cloud-data",
+                "junctioned storage followed and copied");
+            Check(!File.Exists(Path.Combine(impTitle, "settings.ini")), "settings.ini not imported");
+            Check(!Directory.Exists(Path.Combine(impTitle, "temp")), "temp not imported");
+            Check(!File.Exists(Path.Combine(impTitle, "crashes.log")), "crashes.log not imported");
+            Check(!Directory.Exists(Path.Combine(impTitle, id, id)), "no nested title folder");
+            Check(imp.HadSettings && imp.HadTemp, "result reports ignored files");
+            Check(imp.Bytes > 0, "bytes copied reported");
+
+            Console.WriteLine("Duplicate, rename, delete");
+            long dup = m.DuplicateProfile("Imported", "Imported copy", null);
+            Check(dup > 0 && File.Exists(Path.Combine(profiles, "Imported copy", id, "saves", "0009000000000001", "player.bin")),
+                "duplicate copied the save");
+            m.RenameProfile("Imported copy", "Gamma");
+            Check(Directory.Exists(Path.Combine(profiles, "Gamma")) && !Directory.Exists(Path.Combine(profiles, "Imported copy")),
+                "rename moved the folder");
+
+            m.DeleteProfile("Gamma");
+            Check(!Directory.Exists(Path.Combine(profiles, "Gamma")),
+                "delete permanently removes the profile folder");
+            Check(!m.ListProfiles().Exists(delegate(ProfileInfo p) { return p.Name == "Gamma"; }),
+                "deleted profile is gone from the list");
+
+            Write(Path.Combine(profiles, "_backup_Old", id, "saves", "x.dat"), "x");
+            List<ProfileInfo> withBackup = m.ListProfiles();
+            Check(withBackup.Exists(delegate(ProfileInfo p) { return p.Name == "_backup_Old" && p.IsBackup; }),
+                "_backup_ profiles are still listed (as backups)");
+
+            Console.WriteLine("Delete safety");
+            string external = Path.Combine(root, "external-store");
+            Write(Path.Combine(external, "saves", "keep.dat"), "keep-me");
+            string linkedProfile = Path.Combine(profiles, "Linked");
+            Directory.CreateDirectory(linkedProfile);
+            Junction.Create(Path.Combine(linkedProfile, id), external);
+            m.DeleteProfile("Linked");
+            Check(!Directory.Exists(linkedProfile), "delete removed a profile containing a junction");
+            Check(File.Exists(Path.Combine(external, "saves", "keep.dat")),
+                "delete did not touch the junction target");
+
+            string oldDeletedName = "_deleted_Old_20200101-000000";
+            Write(Path.Combine(profiles, oldDeletedName, id, "saves", "old.dat"), "old");
+            Check(!m.ListProfiles().Exists(delegate(ProfileInfo p) { return p.Name == oldDeletedName; }),
+                "legacy _deleted_ folders stay hidden from the list");
+            int purged = m.PurgeRetired();
+            Check(purged == 1 && !Directory.Exists(Path.Combine(profiles, oldDeletedName)),
+                "purge permanently removes hidden deleted folders");
+            Check(Directory.Exists(Path.Combine(profiles, "_backup_Old")),
+                "purge leaves visible _backup_ profiles alone");
+
+            bool refused = false;
+            try { m.DeleteProfile("Beta"); } catch (InvalidOperationException) { refused = true; }
+            Check(refused, "refuses to delete the active profile");
+
+            Console.WriteLine("Profile state safety");
+            string emptyProfile = Path.Combine(profiles, "Empty");
+            string emptyTitle = Path.Combine(emptyProfile, id);
+            Write(Path.Combine(emptyTitle, "temp", "crash.dmp"), new string('x', 4096));
+            Write(Path.Combine(emptyTitle, "settings.ini"), "do-not-import");
+            Directory.CreateDirectory(Path.Combine(emptyTitle, "saves"));
+            Directory.CreateDirectory(Path.Combine(emptyTitle, "storage"));
+            ProfileInfo empty = m.GetProfile("Empty");
+            Check(empty != null && empty.HasTitle && empty.HasSaves && empty.HasStorage,
+                "empty profile still reports its folders");
+            Check(empty.SavesEmpty && !empty.SaveReady && !empty.SavesHaveFiles,
+                "an empty saves folder is NOT reported as ready");
+            Check(empty.StorageEmpty && !empty.StorageHaveFiles,
+                "an empty storage folder is not reported as ready");
+
+            ImportResult emptyImport = m.Import(emptyProfile, "ImportedEmpty", null);
+            Check(emptyImport.Bytes == 0 && emptyImport.EmptySaves && emptyImport.EmptyStorage,
+                "import reports an empty save source instead of pretending it worked");
+            Check(!File.Exists(Path.Combine(profiles, "ImportedEmpty", id, "settings.ini")),
+                "empty import still skips settings.ini");
+
+            string gone = Path.Combine(root, "gone-store");
+            Directory.CreateDirectory(gone);
+            Junction.Create(Path.Combine(profiles, "Broken", id, "saves"), gone);
+            Directory.Delete(gone, true);
+            Write(Path.Combine(profiles, "Broken", id, "storage", "blob.dat"), "blob");
+            ProfileInfo broken = m.GetProfile("Broken");
+            Check(broken.SavesBroken && !broken.HasSaves && !broken.SaveReady,
+                "a saves junction with a missing target is reported as broken");
+            Check(FileUtil.IsBrokenLink(Path.Combine(profiles, "Broken", id, "saves")),
+                "broken link helper detects the missing target");
+
+            string externalTitle = Path.Combine(root, "external-title");
+            Write(Path.Combine(externalTitle, "saves", "slot1", "save.dat"), "linked-save");
+            Write(Path.Combine(externalTitle, "storage", "blob.dat"), "linked-blob");
+            string linkedTitleProfile = Path.Combine(profiles, "LinkedTitle");
+            Directory.CreateDirectory(linkedTitleProfile);
+            Junction.Create(Path.Combine(linkedTitleProfile, id), externalTitle);
+            ProfileInfo linkedProfileInfo = m.GetProfile("LinkedTitle");
+            Check(linkedProfileInfo.HasTitle && linkedProfileInfo.SavesHaveFiles &&
+                  linkedProfileInfo.StorageHaveFiles && linkedProfileInfo.SaveReady,
+                "a profile whose title folder is a junction is read correctly");
+            Check(FileUtil.DirectorySize(Path.Combine(linkedTitleProfile, id, "saves")) > 0,
+                "profile size follows the junction");
+
+            Console.WriteLine("Nested layout repair");
+            string nestedProfile = Path.Combine(profiles, "Nested");
+            string nestedTitle = Path.Combine(nestedProfile, "data", id);
+            Write(Path.Combine(nestedTitle, "saves", "slot1", "save.dat"), "nested-save");
+            Write(Path.Combine(nestedTitle, "storage", "blob.dat"), "nested-blob");
+            Write(Path.Combine(nestedProfile, "data", ".lastplayed"), "123");
+            ProfileInfo nested = m.GetProfile("Nested");
+            Check(nested != null && nested.HasTitle && nested.SavesHaveFiles,
+                "a nested data\\title folder is detected before activation");
+            m.SetActive("Nested");
+            Check(Directory.Exists(Path.Combine(profiles, "Nested", id, "saves", "slot1")),
+                "nested title folder was promoted to the profile root");
+            Check(!Directory.Exists(Path.Combine(profiles, "Nested", "data", id)),
+                "the promoted nested title folder was removed");
+            Check(File.ReadAllText(Path.Combine(data, id, "saves", "slot1", "save.dat")) == "nested-save",
+                "the game's data junction now reads the nested save");
+            Check(m.ActiveProfile() == "Nested", "nested profile became active");
+
+            string doubleProfile = Path.Combine(profiles, "Double");
+            string doubleTitle = Path.Combine(doubleProfile, "Double", id);
+            Write(Path.Combine(doubleTitle, "saves", "slot1", "save.dat"), "double-save");
+            Write(Path.Combine(doubleTitle, "storage", "blob.dat"), "double-blob");
+            m.SetActive("Double");
+            Check(File.Exists(Path.Combine(profiles, "Double", id, "saves", "slot1", "save.dat")),
+                "a profile\\name\\title copy is promoted too");
+            Check(File.ReadAllText(Path.Combine(data, id, "saves", "slot1", "save.dat")) == "double-save",
+                "double-nested profile swaps to its real save");
+
+            string contentsProfile = Path.Combine(profiles, "Contents");
+            Write(Path.Combine(contentsProfile, "saves", "slot1", "save.dat"), "contents-save");
+            Write(Path.Combine(contentsProfile, "storage", "blob.dat"), "contents-blob");
+            ProfileInfo contents = m.GetProfile("Contents");
+            Check(contents != null && contents.HasTitle && contents.SavesHaveFiles,
+                "saves/storage copied directly into the profile are detected");
+            m.SetActive("Contents");
+            Check(File.Exists(Path.Combine(profiles, "Contents", id, "saves", "slot1", "save.dat")),
+                "direct profile contents are promoted under the title folder");
+            Check(File.ReadAllText(Path.Combine(data, id, "saves", "slot1", "save.dat")) == "contents-save",
+                "direct-copy profile swaps to its real save");
+            m.SetActive("Beta");
+
+            Console.WriteLine("Linked alias import (Mhmd-style)");
+            string mothStore = Path.Combine(root, "players", "Moth", id);
+            Write(Path.Combine(mothStore, "saves", "slot1", "save.dat"), "moth-save");
+            Write(Path.Combine(mothStore, "storage", "blob.dat"), "moth-blob");
+
+            // An existing profile whose title folder is a junction into the other tool's store.
+            string mothProfile = Path.Combine(profiles, "MothProfile");
+            Directory.CreateDirectory(mothProfile);
+            Junction.Create(Path.Combine(mothProfile, id), mothStore);
+
+            // An alias player folder whose saves/storage junctions point at the same store.
+            string aliasTitle = Path.Combine(root, "players", "Mhmd", id);
+            Directory.CreateDirectory(aliasTitle);
+            Junction.Create(Path.Combine(aliasTitle, "saves"), Path.Combine(mothStore, "saves"));
+            Junction.Create(Path.Combine(aliasTitle, "storage"), Path.Combine(mothStore, "storage"));
+
+            ProfileInfo mothInfo = m.GetProfile("MothProfile");
+            Check(mothInfo != null && mothInfo.IsLinked && mothInfo.TitleLinked,
+                "profile linked through a title junction is flagged Linked");
+            Check(mothInfo.LinkedTarget != null &&
+                  string.Equals(mothInfo.LinkedTarget.TrimEnd('\\'), mothStore.TrimEnd('\\'),
+                      StringComparison.OrdinalIgnoreCase),
+                "linked target resolves through the junction chain");
+            Check(FileUtil.ResolveFinal(Path.Combine(aliasTitle, "saves")) != null,
+                "junction resolver follows the alias saves folder");
+            Check(FileUtil.CountReparsePoints(aliasTitle) == 2,
+                "test source really contains two junctions");
+
+            string sharing = m.FindProfileSharingTitle(aliasTitle);
+            Check(sharing == "MothProfile",
+                "alias source is recognised as the same data as an existing profile");
+
+            ImportResult alias = m.Import(aliasTitle, "MhmdImport", null);
+            Check(alias.IsLinked && alias.LinkedSavesTo.Length > 0 && alias.LinkedStorageTo.Length > 0,
+                "import reports the source junctions");
+            Check(alias.SameAsProfile == "MothProfile", "import reports the shared profile");
+            Check(File.ReadAllText(Path.Combine(profiles, "MhmdImport", id, "saves", "slot1", "save.dat")) == "moth-save" &&
+                  File.ReadAllText(Path.Combine(profiles, "MhmdImport", id, "storage", "blob.dat")) == "moth-blob",
+                "linked source files were copied into the import");
+            Check(FileUtil.CountReparsePoints(Path.Combine(profiles, "MhmdImport")) == 0 &&
+                  alias.DestinationLinks == 0,
+                "imported alias is a private tree with zero junctions");
+
+            long mothSize = FileUtil.DirectorySize(Path.Combine(mothStore, "saves")) +
+                            FileUtil.DirectorySize(Path.Combine(mothStore, "storage"));
+            long aliasSize = FileUtil.DirectorySize(Path.Combine(profiles, "MhmdImport", id, "saves")) +
+                             FileUtil.DirectorySize(Path.Combine(profiles, "MhmdImport", id, "storage"));
+            Check(mothSize == aliasSize && aliasSize > 0,
+                "alias import has the same size as the source (identical bytes)");
+
+            Console.WriteLine("Switching isolation");
+            m.SetActive("MhmdImport");
+            File.WriteAllText(Path.Combine(data, id, "saves", "slot1", "save.dat"), "mhmd-progress");
+            m.SetActive("MothProfile");
+            Check(File.ReadAllText(Path.Combine(mothStore, "saves", "slot1", "save.dat")) == "moth-save",
+                "playing the import did not write into the linked store");
+            m.SetActive("MhmdImport");
+            Check(File.ReadAllText(Path.Combine(data, id, "saves", "slot1", "save.dat")) == "mhmd-progress",
+                "imported profile kept its own newer save");
+            m.SetActive("MothProfile");
+            File.WriteAllText(Path.Combine(data, id, "saves", "slot1", "save.dat"), "moth-progress");
+            m.SetActive("MhmdImport");
+            Check(File.ReadAllText(Path.Combine(data, id, "saves", "slot1", "save.dat")) == "mhmd-progress",
+                "switching back and forth does not overwrite the imported save");
+
+            Console.WriteLine("Make private");
+            DetachResult det = m.DetachProfile("MothProfile", null);
+            ProfileInfo mothAfter = m.GetProfile("MothProfile");
+            Check(det.Changed && det.Bytes > 0 && mothAfter != null && !mothAfter.IsLinked,
+                "make private detached the linked profile");
+            Check(!Junction.IsJunction(Path.Combine(mothProfile, id)),
+                "title junction was replaced by a real folder");
+            Check(FileUtil.CountReparsePoints(mothProfile) == 0,
+                "private copy contains no junctions");
+            Check(File.ReadAllText(Path.Combine(mothStore, "saves", "slot1", "save.dat")) == "moth-progress",
+                "detaching left the original store untouched");
+            Check(File.ReadAllText(Path.Combine(profiles, "MothProfile", id, "saves", "slot1", "save.dat")) == "moth-progress",
+                "private copy captured the current real file");
+
+            m.SetActive("Beta");
+
+            Console.WriteLine("Adopting a plain data folder");
+            string runner2 = Path.Combine(root, "runner2");
+            Write(Path.Combine(runner2, "bin", "larp.exe"), "stub");
+            Write(Path.Combine(runner2, "data", id, "saves", "slot1", "save.dat"), "plain-data");
+            Write(Path.Combine(runner2, "profiles", "Existing", id, "saves", "x.dat"), "x");
+            AppConfig cfg2 = new AppConfig();
+            cfg2.RunnerDir = runner2;
+            cfg2.TitleId = id;
+            Manager m2 = new Manager(cfg2);
+            Check(m2.ActiveProfile() == null, "plain data folder reports no active profile");
+            m2.SetActive("Existing");
+            Check(Junction.IsJunction(Path.Combine(runner2, "data")), "plain data folder replaced by a junction");
+            string adopted = Path.Combine(runner2, "profiles", "Imported");
+            Check(File.Exists(Path.Combine(adopted, id, "saves", "slot1", "save.dat")),
+                "old plain data was adopted into a profile, not deleted");
+            Check(m2.ActiveProfile() == "Existing", "adopting then switched to the requested profile");
+
+            Console.WriteLine("Runner version and update check");
+            string versionRunner = Path.Combine(root, "runner-version");
+            Write(Path.Combine(versionRunner, "bin", "larp.exe"), "stub");
+            Write(Path.Combine(versionRunner, "BUILD.txt"),
+                "LARP v1.2.3 - Windows (NVIDIA) [Stable]\n" +
+                "Branch: main @ abcdef1234567890\n" +
+                "Repo: https://github.com/example/runner\n");
+            RunnerInfo versionInfo = RunnerUpdates.Detect(versionRunner);
+            Check(versionInfo.Found && versionInfo.Version == "1.2.3", "runner version read from BUILD.txt");
+            Check(versionInfo.Channel == "Stable" && versionInfo.Branch == "main" &&
+                  versionInfo.Commit.StartsWith("abcdef"), "runner channel, branch and commit read");
+            Check(versionInfo.RepoSlug == "example/runner", "runner GitHub repo read from BUILD.txt");
+
+            string readmeRunner = Path.Combine(root, "runner-readme");
+            Write(Path.Combine(readmeRunner, "bin", "larp.exe"), "stub");
+            Write(Path.Combine(readmeRunner, "README.txt"), "larp v1.1.6 - Community Enhanced Fork\n");
+            Check(RunnerUpdates.Detect(readmeRunner).Version == "1.1.6", "runner version falls back to README.txt");
+
+            Check(RunnerUpdates.CompareVersions("1.1.11", "1.2.0") < 0, "newer runner version compares higher");
+            Check(RunnerUpdates.CompareVersions("v1.2.0", "1.2.0") == 0, "leading v does not change version order");
+            Check(RunnerUpdates.CompareVersions("1.10.0", "1.9.9") > 0, "versions compare numerically, not as text");
+
+            Console.WriteLine("Runner update packages");
+            string newBuildRunner = Path.Combine(root, "runner-new-build");
+            string newBuildExe = Path.Combine(newBuildRunner, "bin", "larp.exe");
+            Write(newBuildExe, "new-runner-stub");
+            string newBuildSha = FileUtil.Sha256(newBuildExe);
+            Write(Path.Combine(newBuildRunner, "BUILD.txt"),
+                "LARP v1.2.0 (FULL - Windows NVIDIA (main))\n" +
+                "Branch: main\n" +
+                "Commit: e23da0ae27cf804464fc89789bd8dec8e0ba6374\n" +
+                "Shader Cache Impact vs v1.1.12: FULL\n" +
+                "larp.exe SHA-256: " + newBuildSha + "\n");
+            RunnerInfo newBuildInfo = RunnerUpdates.Detect(newBuildRunner);
+            Check(newBuildInfo.Version == "1.2.0" && newBuildInfo.Flavor == "windows" &&
+                  newBuildInfo.FlavorLabel == "NVIDIA", "new BUILD.txt version and GPU flavour read");
+            Check(newBuildInfo.Branch == "main" && newBuildInfo.Commit.StartsWith("e23da0a"),
+                "new BUILD.txt branch and commit read");
+            Check(newBuildInfo.Channel.Length == 0,
+                "build descriptor is not mistaken for a channel");
+            Check(RunnerUpdates.ReadExeSha(newBuildRunner) == newBuildSha,
+                "runner exe SHA-256 read from BUILD.txt");
+
+            string releaseJson = @"
+{
+  ""tag_name"": ""v1.2.0"",
+  ""name"": ""LARP v1.2.0"",
+  ""html_url"": ""https://github.com/example/runner/releases/tag/v1.2.0"",
+  ""body"": ""## LARP v1.2.0\n> **Shader Cache Impact vs `v1.1.12`: FULL.**\n| File | Size | SHA-256 |\n| `larp-v1.2.0-windows-FULL.zip` | 127.17 MB | `07B2714965BA22CD8380D6C37F1D84743DE2919976A6185D3BE79D4A0A95BFD2` |\n| `larp-v1.2.0-windows-UPDATE.zip` | 16.65 MB | `CF42BEE6D19A7D09AE12636C96C152EC1D8A649B054B2CC01B9E2DCA6BD31516` |\n| `larp-v1.2.0-windows-amd-FULL.zip` | 127.71 MB | `5BCC72F036E68CCFC40F09EAD3B54F66CEE15918C176E16853772429097F498D` |\n| `larp-v1.2.0-windows-amd-UPDATE.zip` | 17.19 MB | `E65E5FAB36F8B91EEE92E719FE3BAFB429289E961B257C3522834883BEF02611` |"",
+  ""assets"": [
+    { ""url"": ""https://api.github.com/repos/x/releases/assets/1"", ""id"": 1, ""name"": ""larp-v1.2.0-linux-FULL.zip"", ""size"": 133386263, ""browser_download_url"": ""https://github.com/x/larp-v1.2.0-linux-FULL.zip"" },
+    { ""url"": ""https://api.github.com/repos/x/releases/assets/2"", ""id"": 2, ""name"": ""larp-v1.2.0-windows-amd-UPDATE.zip"", ""size"": 18030001, ""browser_download_url"": ""https://github.com/x/larp-v1.2.0-windows-amd-UPDATE.zip"" },
+    { ""url"": ""https://api.github.com/repos/x/releases/assets/3"", ""id"": 3, ""name"": ""larp-v1.2.0-windows-UPDATE.zip"", ""size"": 17460131, ""browser_download_url"": ""https://github.com/x/larp-v1.2.0-windows-UPDATE.zip"" },
+    { ""url"": ""https://api.github.com/repos/x/releases/assets/4"", ""id"": 4, ""name"": ""larp-v1.2.0-windows-amd-FULL.zip"", ""size"": 133914613, ""browser_download_url"": ""https://github.com/x/larp-v1.2.0-windows-amd-FULL.zip"" },
+    { ""url"": ""https://api.github.com/repos/x/releases/assets/5"", ""id"": 5, ""name"": ""larp-v1.2.0-windows-FULL.zip"", ""size"": 133344743, ""browser_download_url"": ""https://github.com/x/larp-v1.2.0-windows-FULL.zip"" }
+  ]
+}";
+
+            RunnerInfo nv11 = new RunnerInfo();
+            nv11.Version = "1.1.11";
+            nv11.Flavor = "windows";
+            RunnerUpdate nvUpdate = RunnerUpdates.ParseRelease(nv11, releaseJson);
+            Check(nvUpdate.LatestVersion == "1.2.0" && nvUpdate.BaseVersion == "1.1.12" &&
+                  nvUpdate.IsNewer, "release version and update base read from GitHub JSON");
+            Check(nvUpdate.FullAsset != null && nvUpdate.FullAsset.Name == "larp-v1.2.0-windows-FULL.zip" &&
+                  nvUpdate.FullAsset.Sha256.StartsWith("07B27149"),
+                "NVIDIA FULL package and its SHA-256 selected");
+            Check(nvUpdate.InstallAsset != null && nvUpdate.InstallAsset.Kind == "FULL",
+                "v1.1.11 gets the FULL package, not the v1.1.12 UPDATE");
+
+            RunnerInfo nv12 = new RunnerInfo();
+            nv12.Version = "1.1.12";
+            nv12.Flavor = "windows";
+            Check(RunnerUpdates.ParseRelease(nv12, releaseJson).InstallAsset.Kind == "UPDATE",
+                "v1.1.12 gets the smaller NVIDIA UPDATE package");
+
+            RunnerInfo amd11 = new RunnerInfo();
+            amd11.Version = "1.1.11";
+            amd11.Flavor = "amd";
+            RunnerUpdate amdUpdate = RunnerUpdates.ParseRelease(amd11, releaseJson);
+            Check(amdUpdate.InstallAsset != null &&
+                  amdUpdate.InstallAsset.Name == "larp-v1.2.0-windows-amd-FULL.zip",
+                "AMD runner gets the AMD package");
+
+            RunnerInfo current = new RunnerInfo();
+            current.Version = "1.2.0";
+            current.Flavor = "windows";
+            RunnerUpdate currentUpdate = RunnerUpdates.ParseRelease(current, releaseJson);
+            Check(!currentUpdate.IsNewer && currentUpdate.InstallAsset == null,
+                "up-to-date runner has nothing to install");
+
+            Console.WriteLine("Runner install and rollback");
+            string installRunner = Path.Combine(root, "runner-install");
+            Write(Path.Combine(installRunner, "bin", "larp.exe"), "old-runner-exe");
+            Write(Path.Combine(installRunner, "BUILD.txt"), "LARP v1.0.0 (FULL - Windows NVIDIA (main))\n");
+            Write(Path.Combine(installRunner, "series-x.cmd"), "old-series-x");
+            Write(Path.Combine(installRunner, "options.ini"), "frame_rate = 30\n");
+            Write(Path.Combine(installRunner, "game-dir.txt"), "C:\\Game\n");
+            Write(Path.Combine(installRunner, "profiles", "Alpha", "save.dat"), "alpha-save");
+            Write(Path.Combine(installRunner, "data", "save.dat"), "active-save");
+
+            string package = Path.Combine(root, "runner-package");
+            string packageExe = Path.Combine(package, "bin", "larp.exe");
+            Write(packageExe, "new-runner-exe");
+            Write(Path.Combine(package, "BUILD.txt"),
+                "LARP v9.9.9 (FULL - Windows NVIDIA (main))\n" +
+                "larp.exe SHA-256: " + FileUtil.Sha256(packageExe) + "\n");
+            Write(Path.Combine(package, "series-x.cmd"), "new-series-x");
+            Write(Path.Combine(package, "options.ini"), "frame_rate = 999\n");
+            Write(Path.Combine(package, "README.txt"), "new readme");
+
+            string backupBase = Path.Combine(root, "runner-backups");
+            RunnerInstallResult installResult = RunnerInstaller.InstallFromPackage(installRunner,
+                package, "9.9.9", "1.0.0", null, backupBase);
+            Check(installResult.Ok && installResult.NewVersion == "9.9.9" &&
+                  installResult.BackupPath.Length > 0, "runner package installed and backed up");
+            Check(File.ReadAllText(Path.Combine(installRunner, "bin", "larp.exe")) == "new-runner-exe",
+                "runner the runner executable was replaced");
+            Check(File.ReadAllText(Path.Combine(installRunner, "BUILD.txt")).Contains("v9.9.9"),
+                "runner BUILD.txt was updated");
+            Check(File.ReadAllText(Path.Combine(installRunner, "series-x.cmd")) == "new-series-x",
+                "launch script was updated");
+            Check(File.ReadAllText(Path.Combine(installRunner, "options.ini")) == "frame_rate = 30\n",
+                "user options.ini was preserved");
+            Check(File.ReadAllText(Path.Combine(installRunner, "game-dir.txt")) == "C:\\Game\n",
+                "game-dir.txt was preserved");
+            Check(File.ReadAllText(Path.Combine(installRunner, "profiles", "Alpha", "save.dat")) == "alpha-save" &&
+                  File.ReadAllText(Path.Combine(installRunner, "data", "save.dat")) == "active-save",
+                "profiles and data were not touched");
+            Check(File.Exists(Path.Combine(installResult.BackupPath, "bin", "larp.exe")) &&
+                  File.ReadAllText(Path.Combine(installResult.BackupPath, "bin", "larp.exe")) == "old-runner-exe",
+                "backup holds the previous runner files");
+            Check(Directory.GetDirectories(installRunner, ".cnf-old-*").Length == 0,
+                "successful install leaves no temporary folders");
+
+            string badPackage = Path.Combine(root, "runner-bad-package");
+            Write(Path.Combine(badPackage, "bin", "larp.exe"), "bad-new-exe");
+            Write(Path.Combine(badPackage, "BUILD.txt"),
+                "LARP v9.9.9 (FULL - Windows NVIDIA (main))\n" +
+                "larp.exe SHA-256: 0000000000000000000000000000000000000000000000000000000000000000\n");
+            Write(Path.Combine(badPackage, "series-x.cmd"), "bad-series-x");
+            Write(Path.Combine(badPackage, "CHANGELOG.txt"), "new notes");
+            bool rolledBack = false;
+            try
+            {
+                RunnerInstaller.InstallFromPackage(installRunner, badPackage, "9.9.9", "9.9.9",
+                    null, backupBase);
+            }
+            catch (RunnerInstallException ex)
+            {
+                rolledBack = ex.RolledBack;
+            }
+            Check(rolledBack, "bad package reports that it rolled back");
+            Check(File.ReadAllText(Path.Combine(installRunner, "bin", "larp.exe")) == "new-runner-exe",
+                "rollback restored the previous the runner executable");
+            Check(File.ReadAllText(Path.Combine(installRunner, "series-x.cmd")) == "new-series-x",
+                "rollback restored the previous launch script");
+            Check(File.ReadAllText(Path.Combine(installRunner, "options.ini")) == "frame_rate = 30\n",
+                "rollback left the user options.ini alone");
+            Check(!File.Exists(Path.Combine(installRunner, "CHANGELOG.txt")),
+                "rollback removed a newly added root file");
+            Check(Directory.GetDirectories(installRunner, ".cnf-old-*").Length == 0,
+                "rollback leaves no temporary folders");
+
+            Console.WriteLine("Display modes, overlays and launch configuration");
+            Check(Manager.NormalizeDisplayMode("windowed") == "windowed", "windowed display mode kept");
+            Check(Manager.NormalizeDisplayMode("fullscreen") == "fullscreen", "fullscreen display mode kept");
+            Check(Manager.NormalizeDisplayMode("borderless") == "fullscreen", "legacy borderless maps to fullscreen");
+            Check(Manager.NormalizeDisplayMode("exclusive") == "fullscreen", "legacy exclusive maps to fullscreen");
+            Check(Manager.NormalizeDisplayMode("nonsense") == "windowed", "unknown display mode falls back to windowed");
+            Check(Manager.NormalizeFrameGen("2") == "2x", "frame gen 2 normalizes");
+            Check(Manager.NormalizeFrameGen("3x") == "3x", "frame gen 3x keeps");
+            Check(Manager.NormalizeFrameGen("4") == "4x", "frame gen 4 normalizes");
+            Check(Manager.NormalizeFrameGen("bad") == "off", "frame gen invalid defaults off");
+            Check(Manager.FrameGenIndex("3x") == 2 && Manager.FrameGenFromIndex(3) == "4x",
+                "frame gen index round-trips");
+            Check(Manager.NormalizeFrameRateCap("default") == "default", "frame cap default kept");
+            Check(Manager.NormalizeFrameRateCap("120") == "120", "frame cap numeric kept");
+            Check(Manager.NormalizeFrameRateCap("0") == "default", "frame cap invalid falls back");
+            Check(Manager.NormalizeFrameRateCap("2000") == "default", "frame cap out of range falls back");
+            Check(Manager.NormalizeFrameRateCap("75") == "default", "frame cap outside the offered list falls back");
+
+            string configPath = Path.Combine(root, "app-settings.ini");
+            AppConfig round = new AppConfig();
+            round.DisplayMode = "borderless";
+            round.FpsOverlay = true;
+            round.MapMouse = true;
+            round.FrameGen = "3x";
+            round.FrameRateCap = "120";
+            round.Save(configPath);
+            AppConfig roundTrip = AppConfig.Load(configPath);
+            Check(roundTrip.FpsOverlay && roundTrip.MapMouse,
+                "FPS counter and map mouse settings survive a save/load round trip");
+            Check(Manager.NormalizeFrameGen(roundTrip.FrameGen) == "3x",
+                "frame gen setting survives a save/load round trip");
+            Check(Manager.NormalizeFrameRateCap(roundTrip.FrameRateCap) == "120",
+                "frame cap setting survives a save/load round trip");
+            Check(Manager.NormalizeDisplayMode(roundTrip.DisplayMode) == "fullscreen",
+                "saved legacy display mode still maps to fullscreen");
+
+            Write(Path.Combine(runner, "options.ini"), "frame_rate = 40\nstream_budget = 2000\n");
+            cfg.SeriesX = false;
+            cfg.DisplayMode = "borderless";
+            cfg.FpsOverlay = false;
+            cfg.MapMouse = false;
+            cfg.FrameGen = "off";
+            cfg.FrameRateCap = "default";
+            Manager m3 = new Manager(cfg);
+            string outLog, errLog;
+            ProcessStartInfo psi = m3.BuildStartInfo(out outLog, out errLog);
+            Check(psi.FileName == Path.Combine(runner, "bin", "larp.exe"), "launch runs bin/larp.exe");
+            Check(psi.WorkingDirectory == runner, "launch working directory is the runner");
+            Check(psi.Arguments.Contains("--execute") && psi.Arguments.Contains("game_scarlett_master.exe"),
+                "launch asks larp.exe to run the game");
+            Check(psi.Arguments.Contains("--console series-s"), "Series S passed through");
+            Check(psi.Arguments.Contains("--stream-budget 2000"), "stream budget read from options.ini");
+            Check(psi.Arguments.EndsWith("-- -skipToIIS"), "intro skipped like series-x.cmd");
+            Check(psi.EnvironmentVariables["LARP_DISPLAY_MODE"] == "fullscreen",
+                "legacy borderless setting launches in fullscreen");
+            Check(psi.EnvironmentVariables["LARP_MAP_MOUSE"] == "0", "map mouse off is passed as LARP_MAP_MOUSE=0");
+            Check(!psi.EnvironmentVariables.ContainsKey("LARP_PERF_OVERLAY"),
+                "FPS counter is not enabled unless selected");
+            Check(!psi.EnvironmentVariables.ContainsKey("LARP_FRAME_GENERATION"),
+                "frame gen is not forced when off");
+            Check(psi.EnvironmentVariables["LARP_DATA_DIR"] == data, "game data dir is the profile junction");
+            Check(psi.EnvironmentVariables["LARP_FRAME_RATE"] == "40", "frame rate read from options.ini when cap is default");
+            Check(psi.EnvironmentVariables["LARP_CACHE_DIR"] == Path.Combine(runner, "cache"), "cache dir set");
+            HashSet<string> allowed = new HashSet<string>();
+            allowed.Add("LARP_CACHE_DIR"); allowed.Add("LARP_DATA_DIR"); allowed.Add("LARP_FRAME_RATE");
+            allowed.Add("LARP_DLSS_PATH"); allowed.Add("LARP_FSR_PATH"); allowed.Add("LARP_DS_TRIGGERS");
+            allowed.Add("LARP_PROMPTS"); allowed.Add("LARP_TRAINER"); allowed.Add("LARP_DISPLAY_MODE");
+            allowed.Add("LARP_PERF_OVERLAY"); allowed.Add("LARP_MAP_MOUSE");
+            allowed.Add("LARP_FRAME_GENERATION"); allowed.Add("LARP_FRAME_GENERATOR");
+            allowed.Add("LARP_UPSCALER"); allowed.Add("LARP_REFLEX");
+            bool unexpected = false;
+            foreach (string key in psi.EnvironmentVariables.Keys)
+                if (key.StartsWith("LARP_", StringComparison.OrdinalIgnoreCase) && !allowed.Contains(key))
+                    unexpected = true;
+            Check(!unexpected, "no stray LARP_* variables leak in");
+            Check(outLog.EndsWith("play.log") && errLog.EndsWith("play.log.err"), "console logs mirror launch.ps1");
+
+            cfg.SeriesX = true;
+            cfg.DisplayMode = "fullscreen";
+            cfg.FpsOverlay = true;
+            cfg.MapMouse = true;
+            cfg.FrameGen = "3x";
+            cfg.FrameRateCap = "120";
+            ProcessStartInfo psiX = new Manager(cfg).BuildStartInfo(out outLog, out errLog);
+            Check(!psiX.Arguments.Contains("--console"), "Series X is the default (no --console)");
+            Check(psiX.EnvironmentVariables["LARP_DISPLAY_MODE"] == "fullscreen", "fullscreen passed through");
+            Check(psiX.EnvironmentVariables["LARP_PERF_OVERLAY"] == "mini",
+                "FPS counter env var set to the one-line size");
+            Check(!psiX.EnvironmentVariables.ContainsKey("LARP_MAP_MOUSE"),
+                "map mouse on leaves LARP_MAP_MOUSE unset");
+            Check(psiX.EnvironmentVariables["LARP_FRAME_GENERATION"] == "3x",
+                "frame gen multiplier passed through");
+            Check(psiX.EnvironmentVariables["LARP_FRAME_GENERATOR"] == "dlss",
+                "frame gen uses DLSS generator");
+            Check(psiX.EnvironmentVariables["LARP_UPSCALER"] == "dlss",
+                "frame gen forces DLSS upscaler");
+            Check(psiX.EnvironmentVariables["LARP_REFLEX"] == "on",
+                "frame gen enables Reflex");
+            Check(psiX.EnvironmentVariables["LARP_FRAME_RATE"] == "120",
+                "frame cap overrides options.ini frame rate");
+
+            Console.WriteLine("Isolated save backups");
+            cfg.BackupDir = Path.Combine(root, "save-backups");
+            cfg.BackupsEnabled = true;
+            cfg.BackupKeep = 3;
+            Check(SaveBackups.IsIsolated(cfg.BackupDir, runner),
+                "a backup folder outside the runner is allowed");
+            Check(!SaveBackups.IsIsolated(Path.Combine(runner, "backups"), runner),
+                "a backup folder inside the runner is refused");
+            string fallbackRoot = SaveBackups.ResolveRoot(Path.Combine(runner, "backups"), runner);
+            Check(SaveBackups.IsIsolated(fallbackRoot, runner),
+                "an unsafe backup folder falls back outside the runner");
+
+            m.SetActive("Alpha");
+            BackupInfo firstBackup = m.BackupProfile("Alpha", "manual", null);
+            Check(firstBackup != null && Directory.Exists(firstBackup.Dir),
+                "manual backup created");
+            Check(firstBackup.Files == 3 && firstBackup.Bytes > 0 && firstBackup.HasSettings,
+                "whole-profile backup copied saves, storage and preserved settings.ini");
+            Check(File.ReadAllText(Path.Combine(firstBackup.Dir, "settings.ini")) == "shared-settings-v2",
+                "backup preserved the profile settings content");
+            Check(File.ReadAllText(Path.Combine(firstBackup.Dir, "saves", "slot1", "save.dat")) == "alpha-save",
+                "backup holds the save bytes");
+            Check(SaveBackups.Latest(cfg.BackupDir, "Alpha").Dir == firstBackup.Dir,
+                "the newest backup is listed");
+
+            BackupAttempt unchanged = m.AutoBackup("Alpha", "after game", null);
+            Check(unchanged.Skipped && unchanged.Backup == null,
+                "an unchanged save is not snapshotted twice");
+
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "alpha-save-2");
+            BackupAttempt changedBackup = m.AutoBackup("Alpha", "after game", null);
+            Check(changedBackup.Backup != null, "a changed save triggers a new snapshot");
+
+            for (int i = 0; i < 5; i++)
+            {
+                Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "alpha-run-" + i);
+                m.BackupProfile("Alpha", "manual", null);
+            }
+            Check(m.ListBackups("Alpha").Count == 3, "retention keeps only the configured number");
+
+            BackupInfo restorePoint = m.ListBackups("Alpha")[0];
+            string targetContent = File.ReadAllText(Path.Combine(restorePoint.Dir, "saves", "slot1", "save.dat"));
+            Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "state-to-replace");
+            Write(Path.Combine(profiles, "Alpha", id, "settings.ini"), "keep-me");
+            RestoreResult restored = m.RestoreBackup("Alpha", restorePoint, null);
+            Check(restored != null && restored.Bytes > 0, "restore reports the copied bytes");
+            Check(File.ReadAllText(Path.Combine(profiles, "Alpha", id, "settings.ini")) == "keep-me" &&
+                  !restored.SettingsRestored,
+                "restore never overwrites an existing profile's shared settings.ini");
+            Check(File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == targetContent,
+                "restore replaced the saves with the snapshot");
+            Check(m.ListBackups("Alpha").Exists(delegate(BackupInfo b) { return b.Kind == "before restore"; }),
+                "restore wrote a safety snapshot first");
+
+            BackupInfo deletedPoint = m.BackupProfile("Alpha", "manual", null);
+            string deletedContent = File.ReadAllText(
+                Path.Combine(deletedPoint.Dir, "saves", "slot1", "save.dat"));
+            m.SetActive("Beta");
+            m.DeleteProfile("Alpha");
+            Check(!Directory.Exists(Path.Combine(profiles, "Alpha")), "deleted profile folder is gone");
+            Check(m.ListBackups("Alpha").Count > 0, "backups remain after the profile is deleted");
+            Check(m.ListBackupProfiles().Exists(delegate(string n) { return n == "Alpha"; }),
+                "a deleted profile is still offered from its backups");
+            RestoreResult recreated = m.RestoreBackup("Alpha", deletedPoint, null);
+            Check(recreated != null && Directory.Exists(Path.Combine(profiles, "Alpha", id, "saves")),
+                "restoring a deleted profile recreates its folder");
+            Check(File.ReadAllText(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat")) == deletedContent,
+                "restored deleted profile holds the snapshot's save");
+            Check(File.Exists(Path.Combine(profiles, "Alpha", id, "settings.ini")) &&
+                  File.ReadAllText(Path.Combine(profiles, "Alpha", id, "settings.ini")) == "keep-me" &&
+                  recreated.SettingsRestored,
+                "recreated profile gets its preserved settings.ini back (whole-profile restore)");
+
+            BackupInfo forLinked = m.BackupProfile("Alpha", "manual", null);
+            bool restoreRefused = false;
+            try { m.RestoreBackup("LinkedTitle", forLinked, null); }
+            catch (InvalidOperationException) { restoreRefused = true; }
+            Check(restoreRefused, "restore refuses a linked profile");
+
+            BackupInfo foreign = new BackupInfo();
+            foreign.Dir = Path.Combine(root, "not-a-managed-backup");
+            Directory.CreateDirectory(foreign.Dir);
+            bool deleteRefused = false;
+            try { m.DeleteBackup(foreign); }
+            catch (InvalidOperationException) { deleteRefused = true; }
+            Check(deleteRefused && Directory.Exists(foreign.Dir),
+                "deleting a folder outside the managed snapshots is refused");
+            Check(!SaveBackups.IsManagedSnapshot(cfg.BackupDir, foreign.Dir),
+                "an unmanaged folder is not treated as a snapshot");
+
+            Console.WriteLine("Profile separation (no shared aliases)");
+            string nameError;
+            Check(!Manager.IsValidProfileName(".hidden", out nameError) &&
+                  !Manager.IsValidProfileName("_deleted_x", out nameError) &&
+                  !Manager.IsValidProfileName("a%TEMP%b", out nameError) &&
+                  !Manager.IsValidProfileName("CON", out nameError),
+                "reserved/hidden/percent/device profile names are rejected");
+
+            BackupInfo wrongTitle = new BackupInfo();
+            wrongTitle.Dir = deletedPoint.Dir;
+            wrongTitle.Profile = "Alpha";
+            wrongTitle.TitleId = "DEADBEEF";
+            bool titleRefused = false;
+            try { m.RestoreBackup("Alpha", wrongTitle, null); }
+            catch (InvalidOperationException) { titleRefused = true; }
+            Check(titleRefused, "restore refuses a snapshot taken for a different title id");
+
+            m.DuplicateProfile("Alpha", "AlphaCopy", null);
+            ProfileInfo copyInfo = m.GetProfile("AlphaCopy");
+            Check(copyInfo != null && !copyInfo.IsShared,
+                "an identical private copy is independent, not shared");
+            Check(File.Exists(Path.Combine(profiles, "AlphaCopy", id, "settings.ini")),
+                "duplicate carries the source profile settings.ini");
+
+            string sharedDir = Path.Combine(profiles, "SharedAlias", id);
+            Directory.CreateDirectory(sharedDir);
+            Write(Path.Combine(sharedDir, "storage", "blob.dat"), "alias-storage");
+            Junction.Create(Path.Combine(sharedDir, "saves"),
+                Path.Combine(profiles, "Alpha", id, "saves"));
+            ProfileInfo aliasInfo = m.GetProfile("SharedAlias");
+            ProfileInfo alphaNow = m.GetProfile("Alpha");
+            Check(aliasInfo != null && aliasInfo.IsShared && aliasInfo.SharedWith == "Alpha",
+                "an alias resolving to another profile's saves is flagged Shared");
+            Check(alphaNow != null && alphaNow.IsShared,
+                "the real side of a shared pair is flagged too");
+            bool switchRefused = false;
+            try { m.SetActive("SharedAlias"); }
+            catch (InvalidOperationException) { switchRefused = true; }
+            Check(switchRefused && m.ActiveProfile() != "SharedAlias",
+                "activating a shared alias is refused until it is made private");
+
+            Console.WriteLine("Junction safety");
+            string link = Path.Combine(root, "safety-link");
+            string target = Path.Combine(root, "safety-target");
+            Write(Path.Combine(target, "keep.txt"), "keep");
+            Junction.Create(link, target);
+            Check(Junction.GetTarget(link) == target, "junction target read back");
+            Junction.Remove(link);
+            Check(!Directory.Exists(link) && File.Exists(Path.Combine(target, "keep.txt")),
+                "removing a junction leaves the target intact");
+            bool guarded = false;
+            try { Junction.Remove(target); } catch (IOException) { guarded = true; }
+            Check(guarded, "refuses to remove a real folder with the junction helper");
+        }
+    }
+}
