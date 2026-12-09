@@ -146,7 +146,7 @@ namespace SaveDeck
             appIcon = new Avatar();
             appIcon.Text = "S";
             appIcon.Accent = Theme.Cyan;
-            appIcon.SetBounds(26, 24, 48, 48);
+            appIcon.SetBounds(28, 22, 56, 56);
             Controls.Add(appIcon);
 
             titleLabel = new Label();
@@ -154,7 +154,7 @@ namespace SaveDeck
             titleLabel.Font = Theme.H1;
             titleLabel.ForeColor = Theme.Text;
             titleLabel.BackColor = Color.Transparent;
-            titleLabel.SetBounds(90, 20, 420, 34);
+            titleLabel.SetBounds(100, 22, 460, 38);
             Controls.Add(titleLabel);
 
             subtitleLabel = new Label();
@@ -162,7 +162,7 @@ namespace SaveDeck
             subtitleLabel.Font = Theme.Small;
             subtitleLabel.ForeColor = Theme.Muted;
             subtitleLabel.BackColor = Color.Transparent;
-            subtitleLabel.SetBounds(92, 54, 420, 20);
+            subtitleLabel.SetBounds(102, 62, 460, 20);
             Controls.Add(subtitleLabel);
 
             toolPill = new Pill();
@@ -321,17 +321,17 @@ namespace SaveDeck
 
             activeStatePill = new Pill();
             activeStatePill.SetState("NOT LINKED", Theme.Amber, Theme.Tint(Theme.Amber, 22), Theme.Amber);
-            activeStatePill.SetBounds(18, 114, 120, 26);
+            activeStatePill.SetBounds(18, 118, 120, 26);
             activeCard.Controls.Add(activeStatePill);
 
             savesPill = new Pill();
             savesPill.SetState("SAVES -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
-            savesPill.SetBounds(18, 148, 150, 26);
+            savesPill.SetBounds(18, 154, 150, 26);
             activeCard.Controls.Add(savesPill);
 
             storagePill = new Pill();
             storagePill.SetState("STORAGE -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
-            storagePill.SetBounds(176, 148, 208, 26);
+            storagePill.SetBounds(176, 154, 208, 26);
             activeCard.Controls.Add(storagePill);
 
             activeSizeLabel = new Label();
@@ -557,7 +557,7 @@ namespace SaveDeck
             int w = ClientSize.Width;
             int h = ClientSize.Height;
             int rightX = w - 24 - RightColumnWidth;
-            int bodyTop = 112;
+            int bodyTop = 122;
             int bodyBottom = h - StatusHeight - 60;
 
             statusBar.SetBounds(0, h - StatusHeight, w, StatusHeight);
@@ -570,11 +570,11 @@ namespace SaveDeck
 
             int iw = RightColumnWidth - 36;
             activeAvatar.SetBounds(18, 36, 64, 64);
-            activeLabel.SetBounds(98, 38, iw - 80, 30);
-            activePathLabel.SetBounds(98, 70, iw - 80, 32);
-            activeSizeLabel.SetBounds(18, 182, iw, 34);
-            activeHint.SetBounds(18, 220, iw, 18);
-            setActiveButton.SetBounds(18, ActiveCardHeight - 80, iw, 38);
+            activeLabel.SetBounds(98, 42, iw - 80, 30);
+            activePathLabel.SetBounds(98, 74, iw - 80, 32);
+            activeSizeLabel.SetBounds(18, 188, iw, 34);
+            activeHint.SetBounds(18, 226, iw, 18);
+            setActiveButton.SetBounds(18, ActiveCardHeight - 76, iw, 38);
             openDataButton.SetBounds(18, ActiveCardHeight - 38, iw, 32);
             backupsButton.SetBounds(RightColumnWidth - 18 - 96, 10, 96, 26);
 
@@ -582,22 +582,22 @@ namespace SaveDeck
             bool compact = launchH < 360;
             launchTitle.SetBounds(18, compact ? 6 : 12, 220, 18);
             consoleFieldLabel.SetBounds(18, compact ? 24 : 34, 240, compact ? 16 : 18);
-            consoleSeg.SetBounds(18, compact ? 40 : 52, lw, compact ? 24 : 32);
-            displayFieldLabel.SetBounds(18, compact ? 68 : 92, 240, compact ? 16 : 18);
-            displaySeg.SetBounds(18, compact ? 84 : 110, lw, compact ? 24 : 32);
-            frameGenFieldLabel.SetBounds(18, compact ? 112 : 150, 240, compact ? 16 : 18);
-            frameGenSeg.SetBounds(18, compact ? 128 : 168, lw, compact ? 24 : 32);
-            frameGenStatusLabel.SetBounds(18, compact ? 154 : 204, lw, 16);
-            fpsCapFieldLabel.SetBounds(18, compact ? 176 : 228, 150, compact ? 16 : 18);
-            fpsCapSelect.SetBounds(18 + lw - 160, compact ? 172 : 222, 160, compact ? 28 : 34);
-            int toggleY = compact ? 206 : 262;
+            consoleSeg.SetBounds(18, compact ? 40 : 54, lw, compact ? 24 : 34);
+            displayFieldLabel.SetBounds(18, compact ? 68 : 96, 240, compact ? 16 : 18);
+            displaySeg.SetBounds(18, compact ? 84 : 116, lw, compact ? 24 : 34);
+            frameGenFieldLabel.SetBounds(18, compact ? 112 : 158, 240, compact ? 16 : 18);
+            frameGenSeg.SetBounds(18, compact ? 128 : 176, lw, compact ? 24 : 34);
+            frameGenStatusLabel.SetBounds(18, compact ? 154 : 214, lw, 16);
+            fpsCapFieldLabel.SetBounds(18, compact ? 176 : 234, 150, compact ? 16 : 18);
+            fpsCapSelect.SetBounds(18 + lw - 160, compact ? 172 : 228, 160, compact ? 28 : 34);
+            int toggleY = compact ? 206 : 268;
             int toggleH = compact ? 24 : 32;
             int toggleW = (lw - 8) / 2;
             fpsToggle.SetBounds(18, toggleY, toggleW, toggleH);
             mapMouseToggle.SetBounds(18 + toggleW + 8, toggleY, toggleW, toggleH);
-            launchHint.SetBounds(18, compact ? 234 : 300, lw, 18);
+            launchHint.SetBounds(18, compact ? 234 : 306, lw, 18);
             launchHint.Visible = !compact;
-            launchButton.SetBounds(18, launchH - (compact ? 44 : 52), lw, compact ? 36 : 42);
+            launchButton.SetBounds(18, launchH - (compact ? 44 : 52), lw, compact ? 36 : 44);
 
             LayoutHeader();
             LayoutRunnerRow(h);
@@ -622,34 +622,34 @@ namespace SaveDeck
         {
             int right = ClientSize.Width - 26;
             activeHeaderPill.Width = Math.Min(240, Math.Max(110, activeHeaderPill.PreferredWidth()));
-            activeHeaderPill.SetBounds(right - activeHeaderPill.Width, 34, activeHeaderPill.Width, 24);
+            activeHeaderPill.SetBounds(right - activeHeaderPill.Width, 44, activeHeaderPill.Width, 24);
             right -= activeHeaderPill.Width + 10;
 
             gamePill.Width = Math.Min(200, Math.Max(96, gamePill.PreferredWidth()));
-            gamePill.SetBounds(right - gamePill.Width, 34, gamePill.Width, 24);
+            gamePill.SetBounds(right - gamePill.Width, 44, gamePill.Width, 24);
             right -= gamePill.Width + 10;
 
             if (toolPillOn)
             {
                 toolPill.Width = Math.Min(240, Math.Max(120, toolPill.PreferredWidth()));
-                toolPill.SetBounds(right - toolPill.Width, 34, toolPill.Width, 24);
+                toolPill.SetBounds(right - toolPill.Width, 44, toolPill.Width, 24);
             }
 
             if (runnerPill != null && runnerPill.Visible)
             {
                 int rw = Math.Min(320, Math.Max(120, runnerPill.PreferredWidth()));
                 int rx = ClientSize.Width - 26 - rw;
-                runnerPill.SetBounds(rx, 62, rw, 24);
+                runnerPill.SetBounds(rx, 74, rw, 24);
 
                 int bx = rx - 8;
                 if (installUpdateButton != null && installUpdateButton.Visible)
                 {
-                    installUpdateButton.SetBounds(bx - 124, 60, 124, 28);
+                    installUpdateButton.SetBounds(bx - 124, 72, 124, 32);
                     bx -= 124 + 8;
                 }
                 if (checkUpdateButton != null && checkUpdateButton.Visible)
                 {
-                    checkUpdateButton.SetBounds(bx - 104, 60, 104, 28);
+                    checkUpdateButton.SetBounds(bx - 104, 72, 104, 32);
                     bx -= 104 + 8;
                 }
             }

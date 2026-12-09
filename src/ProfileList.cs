@@ -27,7 +27,7 @@ namespace SaveDeck
             ShowItemToolTips = true;
 
             ImageList spacer = new ImageList();
-            spacer.ImageSize = new Size(1, 34);
+            spacer.ImageSize = new Size(1, 42);
             SmallImageList = spacer;
         }
 
@@ -126,7 +126,7 @@ namespace SaveDeck
                 {
                     if (pi == null) break;
                     Color accent = Theme.NameColor(pi.Name);
-                    int d = 30;
+                    int d = 34;
                     Rectangle av = new Rectangle(cell.X + 12, row.Y + (row.Height - d) / 2, d, d);
                     using (LinearGradientBrush br = new LinearGradientBrush(av,
                         Theme.Mix(accent, Theme.Indigo, 0.3f), Theme.Mix(accent, Color.Black, 0.2f), 45f))

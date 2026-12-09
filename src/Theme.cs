@@ -13,11 +13,11 @@ namespace SaveDeck
         public static readonly Color Bg = Color.FromArgb(9, 13, 24);
         public static readonly Color BgTop = Color.FromArgb(15, 22, 39);
         public static readonly Color Card = Color.FromArgb(18, 26, 44);
-        public static readonly Color CardAlt = Color.FromArgb(23, 33, 55);
+        public static readonly Color CardAlt = Color.FromArgb(26, 38, 63);
         public static readonly Color Surface = Color.FromArgb(30, 43, 70);
         public static readonly Color SurfaceHover = Color.FromArgb(40, 57, 90);
         public static readonly Color Border = Color.FromArgb(46, 62, 92);
-        public static readonly Color BorderSoft = Color.FromArgb(32, 44, 68);
+        public static readonly Color BorderSoft = Color.FromArgb(38, 52, 78);
 
         public static readonly Color Text = Color.FromArgb(237, 243, 252);
         public static readonly Color Muted = Color.FromArgb(158, 174, 198);
@@ -32,8 +32,8 @@ namespace SaveDeck
         public static readonly Color Blue = Color.FromArgb(96, 165, 250);
         public static readonly Color Pink = Color.FromArgb(244, 114, 182);
 
-        public static readonly Font H1 = new Font("Segoe UI Semibold", 19f, FontStyle.Bold, GraphicsUnit.Point);
-        public static readonly Font H2 = new Font("Segoe UI Semibold", 12.5f, FontStyle.Bold, GraphicsUnit.Point);
+        public static readonly Font H1 = new Font("Segoe UI Semibold", 21f, FontStyle.Bold, GraphicsUnit.Point);
+        public static readonly Font H2 = new Font("Segoe UI Semibold", 13f, FontStyle.Bold, GraphicsUnit.Point);
         public static readonly Font H3 = new Font("Segoe UI Semibold", 10.5f, FontStyle.Bold, GraphicsUnit.Point);
         public static readonly Font Body = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
         public static readonly Font BodyBold = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold, GraphicsUnit.Point);

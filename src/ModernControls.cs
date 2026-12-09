@@ -289,7 +289,7 @@ namespace SaveDeck
     public sealed class CardPanel : Panel
     {
         public Color Accent = Color.Empty;
-        public int Radius = 16;
+        public int Radius = 20;
         public bool Elevated = true;
 
         public CardPanel()
@@ -307,7 +307,7 @@ namespace SaveDeck
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
 
             if (Elevated)
-                Theme.FillRound(g, new SolidBrush(Theme.Tint(Color.Black, 50)), new Rectangle(3, 4, Width - 6, Height - 6), Radius);
+                Theme.FillRound(g, new SolidBrush(Theme.Tint(Color.Black, 34)), new Rectangle(2, 6, Width - 4, Height - 8), Radius);
 
             using (LinearGradientBrush br = new LinearGradientBrush(
                 new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height)),

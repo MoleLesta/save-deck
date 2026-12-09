@@ -50,7 +50,7 @@ namespace SaveDeck
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = Theme.Body;
-            ClientSize = new Size(790, 570);
+            ClientSize = new Size(860, 610);
             DoubleBuffered = true;
 
             BuildUi();
@@ -84,12 +84,12 @@ namespace SaveDeck
             profileLabel.Font = Theme.SmallBold;
             profileLabel.ForeColor = Theme.Faint;
             profileLabel.BackColor = Color.Transparent;
-            profileLabel.SetBounds(520, 46, 240, 16);
+            profileLabel.SetBounds(580, 46, 256, 16);
             Controls.Add(profileLabel);
 
             profileSelect = new SelectControl();
             profileSelect.Accent = Theme.Cyan;
-            profileSelect.SetBounds(520, 64, 246, 30);
+            profileSelect.SetBounds(580, 64, 256, 32);
             profileSelect.SelectionChanged += delegate { SwitchProfile(); };
             Controls.Add(profileSelect);
 
@@ -134,7 +134,7 @@ namespace SaveDeck
             Controls.Add(countLabel);
 
             list = new BackupListView();
-            list.SetBounds(24, 186, ClientSize.Width - 48, 288);
+            list.SetBounds(24, 192, ClientSize.Width - 48, 318);
             list.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             list.Columns.Add("When", 190);
             list.Columns.Add("Size", 100);
@@ -150,12 +150,12 @@ namespace SaveDeck
             list.DoubleClick += delegate { RestoreSelected(); };
             Controls.Add(list);
 
-            backupButton = MakeButton("Back up now", ButtonKind.Primary, Theme.Cyan, 24, 486, 150);
-            restoreButton = MakeButton("Restore", ButtonKind.Success, Theme.Green, 182, 486, 120);
-            deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 310, 486, 140);
-            ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 474, 486, 118);
+            backupButton = MakeButton("Back up now", ButtonKind.Primary, Theme.Cyan, 24, 522, 150);
+            restoreButton = MakeButton("Restore", ButtonKind.Success, Theme.Green, 182, 522, 120);
+            deleteButton = MakeButton("Delete backup", ButtonKind.Danger, Theme.Red, 310, 522, 140);
+            ModernButton openButton = MakeButton("Open folder", ButtonKind.Ghost, Theme.Muted, 474, 522, 118);
             ModernButton closeButton = MakeButton("Close", ButtonKind.Ghost, Theme.Muted,
-                ClientSize.Width - 24 - 100, 486, 100);
+                ClientSize.Width - 24 - 100, 522, 100);
 
             backupButton.Click += delegate { BackupNow(); };
             restoreButton.Click += delegate { RestoreSelected(); };
@@ -169,7 +169,7 @@ namespace SaveDeck
             statusLabel.ForeColor = Theme.Faint;
             statusLabel.BackColor = Color.Transparent;
             statusLabel.AutoEllipsis = true;
-            statusLabel.SetBounds(24, 530, ClientSize.Width - 48, 18);
+            statusLabel.SetBounds(24, 570, ClientSize.Width - 48, 18);
             statusLabel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             Controls.Add(statusLabel);
 
@@ -186,7 +186,7 @@ namespace SaveDeck
             b.Kind = kind;
             b.Accent = accent;
             b.Font = Theme.SmallBold;
-            b.SetBounds(x, y, w, 36);
+            b.SetBounds(x, y, w, 40);
             b.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
             Controls.Add(b);
             return b;
