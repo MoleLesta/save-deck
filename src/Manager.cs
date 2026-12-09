@@ -117,6 +117,11 @@ namespace SaveDeck
             get { return FormatSave(NewestPlayerName, NewestPlayerVersion, NewestPlayerTime, false); }
         }
 
+        public string NewestPlayerShort
+        {
+            get { return FormatSave(NewestPlayerName, NewestPlayerVersion, NewestPlayerTime, true); }
+        }
+
         private static string FormatSave(string name, string version, DateTime time, bool compact)
         {
             if (time == DateTime.MinValue) return "";

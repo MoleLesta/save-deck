@@ -12,8 +12,8 @@ namespace SaveDeck
     public sealed partial class MainForm : Form
     {
         private static readonly string[] Modes = new string[] { "windowed", "fullscreen" };
-        private const int RightColumnWidth = 400;
-        private const int ActiveCardHeight = 306;
+        private const int RightColumnWidth = 420;
+        private const int ActiveCardHeight = 320;
         private const int StatusHeight = 44;
 
         private AppConfig config;
@@ -21,7 +21,6 @@ namespace SaveDeck
         private bool loading = true;
         private bool launching = false;
         private int sizeToken = 0;
-        private int sizesToken = 0;
         private Process gameProcess;
         private bool lastGameRunning = false;
         private bool toolPillOn = false;
@@ -134,7 +133,7 @@ namespace SaveDeck
             Font = Theme.Body;
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
-            ClientSize = new Size(1320, 900);
+            ClientSize = new Size(1400, 940);
             MinimumSize = new Size(1040, 700);
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -205,7 +204,7 @@ namespace SaveDeck
         {
             profilesCard = new CardPanel();
             profilesCard.Accent = Theme.Tint(Theme.Cyan, 190);
-            profilesCard.Padding = new Padding(18, 16, 18, 16);
+            profilesCard.Padding = new Padding(20, 18, 20, 18);
             profilesCard.SetBounds(24, 100, 700, 560);
             Controls.Add(profilesCard);
 
@@ -215,7 +214,7 @@ namespace SaveDeck
             layout.ColumnCount = 1;
             layout.RowCount = 2;
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 134));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 142));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             Panel top = new Panel();
@@ -245,13 +244,13 @@ namespace SaveDeck
             top.Controls.Add(countPill);
             top.Resize += delegate { countPill.Left = Math.Max(0, top.ClientSize.Width - countPill.Width - 2); };
 
-            newButton = MakeToolButton(top, "New", "New", 0, 62, 60, ButtonKind.Secondary, Theme.Cyan);
-            importButton = MakeToolButton(top, "Import folder", "Import folder...", 66, 62, 120, ButtonKind.Primary, Theme.Cyan);
-            duplicateButton = MakeToolButton(top, "Duplicate", "Duplicate", 192, 62, 82, ButtonKind.Secondary, Theme.Indigo);
-            renameButton = MakeToolButton(top, "Rename", "Rename", 280, 62, 70, ButtonKind.Secondary, Theme.Violet);
-            deleteButton = MakeToolButton(top, "Delete", "Delete", 356, 62, 70, ButtonKind.Danger, Theme.Red);
-            privateButton = MakeToolButton(top, "Make private", "Make private", 432, 62, 112, ButtonKind.Ghost, Theme.Violet);
-            purgeButton = MakeToolButton(top, "Clean deleted", "Clean deleted", 550, 62, 110, ButtonKind.Ghost, Theme.Amber);
+            newButton = MakeToolButton(top, "New", "New", 0, 66, 64, ButtonKind.Secondary, Theme.Cyan);
+            importButton = MakeToolButton(top, "Import folder", "Import folder...", 70, 66, 128, ButtonKind.Primary, Theme.Cyan);
+            duplicateButton = MakeToolButton(top, "Duplicate", "Duplicate", 204, 66, 98, ButtonKind.Secondary, Theme.Indigo);
+            renameButton = MakeToolButton(top, "Rename", "Rename", 308, 66, 84, ButtonKind.Secondary, Theme.Violet);
+            deleteButton = MakeToolButton(top, "Delete", "Delete", 398, 66, 78, ButtonKind.Danger, Theme.Red);
+            privateButton = MakeToolButton(top, "Make private", "Make private", 482, 66, 124, ButtonKind.Ghost, Theme.Violet);
+            purgeButton = MakeToolButton(top, "Clean deleted", "Clean deleted", 612, 66, 116, ButtonKind.Ghost, Theme.Amber);
             purgeButton.Visible = false;
 
             list = new ProfileListView();
@@ -279,7 +278,7 @@ namespace SaveDeck
             b.Name = name;
             b.Kind = kind;
             b.Accent = accent;
-            b.SetBounds(x, y, w, 38);
+            b.SetBounds(x, y, w, 42);
             b.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             parent.Controls.Add(b);
             return b;
@@ -299,7 +298,7 @@ namespace SaveDeck
             activeAvatar = new Avatar();
             activeAvatar.Text = "?";
             activeAvatar.Accent = Theme.Cyan;
-            activeAvatar.SetBounds(18, 34, 58, 58);
+            activeAvatar.SetBounds(18, 36, 64, 64);
             activeCard.Controls.Add(activeAvatar);
 
             activeLabel = new Label();
@@ -308,7 +307,7 @@ namespace SaveDeck
             activeLabel.ForeColor = Theme.Text;
             activeLabel.BackColor = Color.Transparent;
             activeLabel.AutoEllipsis = true;
-            activeLabel.SetBounds(90, 36, 260, 28);
+            activeLabel.SetBounds(98, 38, 320, 30);
             activeCard.Controls.Add(activeLabel);
 
             activePathLabel = new Label();
@@ -317,22 +316,22 @@ namespace SaveDeck
             activePathLabel.ForeColor = Theme.Muted;
             activePathLabel.BackColor = Color.Transparent;
             activePathLabel.AutoEllipsis = true;
-            activePathLabel.SetBounds(90, 66, 260, 30);
+            activePathLabel.SetBounds(98, 70, 320, 32);
             activeCard.Controls.Add(activePathLabel);
 
             activeStatePill = new Pill();
             activeStatePill.SetState("NOT LINKED", Theme.Amber, Theme.Tint(Theme.Amber, 22), Theme.Amber);
-            activeStatePill.SetBounds(18, 106, 120, 24);
+            activeStatePill.SetBounds(18, 114, 120, 26);
             activeCard.Controls.Add(activeStatePill);
 
             savesPill = new Pill();
             savesPill.SetState("SAVES -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
-            savesPill.SetBounds(18, 140, 138, 24);
+            savesPill.SetBounds(18, 148, 150, 26);
             activeCard.Controls.Add(savesPill);
 
             storagePill = new Pill();
             storagePill.SetState("STORAGE -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
-            storagePill.SetBounds(164, 140, 196, 24);
+            storagePill.SetBounds(176, 148, 208, 26);
             activeCard.Controls.Add(storagePill);
 
             activeSizeLabel = new Label();
@@ -558,7 +557,7 @@ namespace SaveDeck
             int w = ClientSize.Width;
             int h = ClientSize.Height;
             int rightX = w - 24 - RightColumnWidth;
-            int bodyTop = 100;
+            int bodyTop = 112;
             int bodyBottom = h - StatusHeight - 60;
 
             statusBar.SetBounds(0, h - StatusHeight, w, StatusHeight);
@@ -570,35 +569,35 @@ namespace SaveDeck
             launchCard.SetBounds(rightX, launchY, RightColumnWidth, launchH);
 
             int iw = RightColumnWidth - 36;
-            activeAvatar.SetBounds(18, 34, 58, 58);
-            activeLabel.SetBounds(90, 36, iw - 72, 28);
-            activePathLabel.SetBounds(90, 66, iw - 72, 30);
-            activeSizeLabel.SetBounds(18, 168, iw, 34);
-            activeHint.SetBounds(18, 206, iw, 18);
+            activeAvatar.SetBounds(18, 36, 64, 64);
+            activeLabel.SetBounds(98, 38, iw - 80, 30);
+            activePathLabel.SetBounds(98, 70, iw - 80, 32);
+            activeSizeLabel.SetBounds(18, 182, iw, 34);
+            activeHint.SetBounds(18, 220, iw, 18);
             setActiveButton.SetBounds(18, ActiveCardHeight - 80, iw, 38);
             openDataButton.SetBounds(18, ActiveCardHeight - 38, iw, 32);
             backupsButton.SetBounds(RightColumnWidth - 18 - 96, 10, 96, 26);
 
             int lw = RightColumnWidth - 36;
-            bool compact = launchH < 330;
-            launchTitle.SetBounds(18, compact ? 6 : 10, 220, 18);
-            consoleFieldLabel.SetBounds(18, compact ? 24 : 32, 240, compact ? 16 : 18);
-            consoleSeg.SetBounds(18, compact ? 40 : 48, lw, compact ? 24 : 28);
-            displayFieldLabel.SetBounds(18, compact ? 68 : 82, 240, compact ? 16 : 18);
-            displaySeg.SetBounds(18, compact ? 84 : 98, lw, compact ? 24 : 28);
-            frameGenFieldLabel.SetBounds(18, compact ? 112 : 132, 240, compact ? 16 : 18);
-            frameGenSeg.SetBounds(18, compact ? 128 : 148, lw, compact ? 24 : 28);
-            frameGenStatusLabel.SetBounds(18, compact ? 154 : 178, lw, 16);
-            fpsCapFieldLabel.SetBounds(18, compact ? 176 : 200, 150, compact ? 16 : 18);
-            fpsCapSelect.SetBounds(18 + lw - 160, compact ? 172 : 194, 160, compact ? 28 : 30);
-            int toggleY = compact ? 206 : 230;
-            int toggleH = compact ? 24 : 28;
+            bool compact = launchH < 360;
+            launchTitle.SetBounds(18, compact ? 6 : 12, 220, 18);
+            consoleFieldLabel.SetBounds(18, compact ? 24 : 34, 240, compact ? 16 : 18);
+            consoleSeg.SetBounds(18, compact ? 40 : 52, lw, compact ? 24 : 32);
+            displayFieldLabel.SetBounds(18, compact ? 68 : 92, 240, compact ? 16 : 18);
+            displaySeg.SetBounds(18, compact ? 84 : 110, lw, compact ? 24 : 32);
+            frameGenFieldLabel.SetBounds(18, compact ? 112 : 150, 240, compact ? 16 : 18);
+            frameGenSeg.SetBounds(18, compact ? 128 : 168, lw, compact ? 24 : 32);
+            frameGenStatusLabel.SetBounds(18, compact ? 154 : 204, lw, 16);
+            fpsCapFieldLabel.SetBounds(18, compact ? 176 : 228, 150, compact ? 16 : 18);
+            fpsCapSelect.SetBounds(18 + lw - 160, compact ? 172 : 222, 160, compact ? 28 : 34);
+            int toggleY = compact ? 206 : 262;
+            int toggleH = compact ? 24 : 32;
             int toggleW = (lw - 8) / 2;
             fpsToggle.SetBounds(18, toggleY, toggleW, toggleH);
             mapMouseToggle.SetBounds(18 + toggleW + 8, toggleY, toggleW, toggleH);
-            launchHint.SetBounds(18, compact ? 234 : 264, lw, 18);
+            launchHint.SetBounds(18, compact ? 234 : 300, lw, 18);
             launchHint.Visible = !compact;
-            launchButton.SetBounds(18, launchH - (compact ? 40 : 46), lw, compact ? 34 : 40);
+            launchButton.SetBounds(18, launchH - (compact ? 44 : 52), lw, compact ? 36 : 42);
 
             LayoutHeader();
             LayoutRunnerRow(h);

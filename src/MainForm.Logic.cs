@@ -511,6 +511,21 @@ namespace SaveDeck
                 list.EndUpdate();
             }
 
+            // Fill every row's size up front (small save folders; keeps the table and the
+            // active card from sitting on "..." while a worker races window creation).
+            foreach (ListViewItem item in list.Items)
+            {
+                ProfileInfo sp = item.Tag as ProfileInfo;
+                if (sp == null || sp.TitleDir == null) continue;
+                try
+                {
+                    sp.SizeBytes = FileUtil.DirectorySize(Path.Combine(sp.TitleDir, "saves")) +
+                                   FileUtil.DirectorySize(Path.Combine(sp.TitleDir, "storage"));
+                    if (item.SubItems.Count > 4) item.SubItems[4].Text = sp.SizeText;
+                }
+                catch { }
+            }
+
             int count = profiles.Count;
             countPill.SetState(count + (count == 1 ? " PROFILE" : " PROFILES"),
                 Theme.Cyan, Theme.Tint(Theme.Cyan, 22), Theme.Cyan);
@@ -537,38 +552,6 @@ namespace SaveDeck
                 toSelect.Focused = true;
                 list.EnsureVisible(toSelect.Index);
             }
-
-            // Fill every row's size on a worker (not just the selected one), so the table
-            // never sits on "..." for unselected profiles.
-            ProfileInfo[] snapshot = profiles.ToArray();
-            int sizeTokenNow = ++sizesToken;
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
-            {
-                foreach (ProfileInfo sp in snapshot)
-                {
-                    if (sp == null || sp.TitleDir == null) continue;
-                    long sz = 0;
-                    try
-                    {
-                        sz = FileUtil.DirectorySize(Path.Combine(sp.TitleDir, "saves")) +
-                             FileUtil.DirectorySize(Path.Combine(sp.TitleDir, "storage"));
-                    }
-                    catch { continue; }
-                    try
-                    {
-                        BeginInvoke(new MethodInvoker(delegate
-                        {
-                            if (sizeTokenNow != sizesToken) return;
-                            sp.SizeBytes = sz;
-                            ListViewItem it = FindItem(sp);
-                            if (it != null && it.SubItems.Count > 4) it.SubItems[4].Text = sp.SizeText;
-                            if (string.Equals(sp.Name, manager.ActiveProfile(), StringComparison.OrdinalIgnoreCase))
-                                activeSizeLabel.Text = ActiveSummaryText(sp);
-                        }));
-                    }
-                    catch { }
-                }
-            });
 
             SetStatus(count + " profile(s). Active: " + (string.IsNullOrEmpty(active) ? "none" : active),
                 string.IsNullOrEmpty(active) ? Theme.Amber : Theme.Green, false);
@@ -627,8 +610,16 @@ namespace SaveDeck
         private static string ActiveSummaryText(ProfileInfo pi)
         {
             if (pi == null) return "";
-            string line = NewestSaveSuffix(pi).Trim();
-            if (line.StartsWith("-")) line = line.Substring(1).Trim();
+            string line = "";
+            if (pi.NewestStoryTime != DateTime.MinValue)
+                line = "story " + pi.NewestStoryShort;
+            if (pi.NewestPlayerTime != DateTime.MinValue && pi.NewestPlayerTime != pi.NewestStoryTime)
+                line += (line.Length > 0 ? "   •   " : "") + "player " + pi.NewestPlayerShort;
+            if (line.Length == 0)
+            {
+                line = NewestSaveSuffix(pi).Trim();
+                if (line.StartsWith("-")) line = line.Substring(1).Trim();
+            }
             return "Save data: " + SaveDataText(pi) + (line.Length > 0 ? "\r\n" + line : "");
         }
 
