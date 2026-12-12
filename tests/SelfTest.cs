@@ -457,6 +457,125 @@ namespace SaveDeck
             Check(!currentUpdate.IsNewer && currentUpdate.InstallAsset == null,
                 "up-to-date runner has nothing to install");
 
+            // --- v1.3.1-style release: new asset names, plain checksum lines,
+            // hardware flavor must win, distance decides FULL vs UPDATE.
+            Console.WriteLine("Runner hardware and distance selection");
+            string arcRunner = Path.Combine(root, "runner-arc");
+            Write(Path.Combine(arcRunner, "bin", "larp.exe"), "stub");
+            Write(Path.Combine(arcRunner, "BUILD.txt"),
+                "LarpCity v1.3.1 - Windows Intel Arc (FULL)\n");
+            RunnerInfo arcInfo = RunnerUpdates.Detect(arcRunner);
+            Check(arcInfo.Flavor == "arc" && arcInfo.FlavorLabel == "Intel Arc",
+                "Intel Arc BUILD.txt flavor read");
+
+            string ak, af;
+            RunnerUpdates.ClassifyAsset("larp-v1.3.1-arc-windows-arc-FULL.zip", out ak, out af);
+            Check(ak == "FULL" && af == "arc", "Arc asset classified as arc, not windows");
+            RunnerUpdates.ClassifyAsset("larp-v1.3.1-amd-windows-amd-UPDATE.zip", out ak, out af);
+            Check(ak == "UPDATE" && af == "amd", "AMD asset classified as amd");
+            RunnerUpdates.ClassifyAsset("larp-v1.3.1-windows-FULL.zip", out ak, out af);
+            Check(ak == "FULL" && af == "windows", "generic Windows asset classified as windows");
+
+            Check(RunnerUpdates.AssetShaFromText(
+                    "larp-v1.3.1-windows-FULL.zip 646510D49837CAD8B7EFC6ADB5B48A7E1ABCAD36DA95A07BEE05CDE66E6DD7A8",
+                    "larp-v1.3.1-windows-FULL.zip") == "646510D49837CAD8B7EFC6ADB5B48A7E1ABCAD36DA95A07BEE05CDE66E6DD7A8",
+                "plain filename-then-hash checksum line parsed");
+            Check(RunnerUpdates.AssetShaFromText(
+                    "48BAB3736681E32BF7BF2C4271A26DBAA7C0C32B3FC109EE647C818C0AC2B67B  larp-v1.3.1-windows-UPDATE.zip",
+                    "larp-v1.3.1-windows-UPDATE.zip") == "48BAB3736681E32BF7BF2C4271A26DBAA7C0C32B3FC109EE647C818C0AC2B67B",
+                "sha256sum hash-then-filename line parsed");
+            Check(RunnerUpdates.ParseBaseVersion(
+                    "Coming from v1.3.1-rc.4 (any platform): NONE. Coming from v1.3.0 or older: FULL, once.") == "1.3.0",
+                "new notes wording yields the apply-over base version");
+
+            List<string> tags = RunnerUpdates.ParseReleaseTags(
+                "[{\"tag_name\":\"v1.3.1\"},{\"tag_name\":\"v1.3.1-rc.4\"}," +
+                "{\"tag_name\":\"v1.3.0\"},{\"tag_name\":\"v1.2.6\"}]");
+            Check(tags.Count == 3 && RunnerUpdates.PreviousReleaseVersion(tags, "1.3.1") == "1.3.0",
+                "release chain predecessor is the previous stable version");
+            Check(RunnerUpdates.ChooseInstallKind("1.3.0", "1.3.1", "1.3.0", "1.3.0", true, true) == "UPDATE" &&
+                  RunnerUpdates.ChooseInstallKind("1.2.6", "1.3.1", "1.3.0", "1.3.0", true, true) == "FULL" &&
+                  RunnerUpdates.ChooseInstallKind("1.3.1", "1.3.1", "1.3.0", "1.3.0", true, true) == "" &&
+                  RunnerUpdates.ChooseInstallKind("1.3.0", "1.3.1", "", "1.3.0", true, true) == "UPDATE" &&
+                  RunnerUpdates.ChooseInstallKind("1.2.6", "1.3.1", "", "1.3.0", true, false) == "" &&
+                  RunnerUpdates.ChooseInstallKind("1.3.0", "1.3.1", "1.3.0", "", false, true) == "FULL",
+                "one version behind gets UPDATE, further behind gets FULL");
+
+            string picked;
+            ulong gb = 1024UL * 1024UL * 1024UL;
+            Check(RunnerUpdates.PickHardwareFlavor(
+                    new string[] { "Meta Virtual Monitor", "Intel(R) UHD Graphics 770", "NVIDIA GeForce RTX 5090 Laptop GPU" },
+                    new ulong[] { 0, 0, 24 * gb },
+                    new string[] { "", "", "pci\\ven_10de&dev_2c58" }, out picked) == "windows" &&
+                  picked.Contains("NVIDIA"),
+                "physical NVIDIA adapter wins over virtual monitor and integrated Intel");
+            Check(RunnerUpdates.PickHardwareFlavor(
+                    new string[] { "Intel Arc A770", "AMD Radeon RX 7900 XTX" },
+                    new ulong[] { 16 * gb, 24 * gb },
+                    new string[] { "pci\\ven_8086", "pci\\ven_1002" }, out picked) == "amd",
+                "bigger discrete AMD card wins over discrete Arc");
+            Check(RunnerUpdates.PickHardwareFlavor(
+                    new string[] { "AMD Radeon(TM) Graphics", "NVIDIA GeForce GTX 1650" },
+                    new ulong[] { 16 * gb, 4 * gb },
+                    new string[] { "pci\\ven_1002", "pci\\ven_10de" }, out picked) == "windows",
+                "discrete NVIDIA wins over integrated AMD graphics");
+            Check(RunnerUpdates.PickHardwareFlavor(
+                    new string[] { "Intel(R) UHD Graphics" },
+                    new ulong[] { 0 }, new string[] { "pci\\ven_8086" }, out picked) == "arc" &&
+                  RunnerUpdates.PickHardwareFlavor(
+                    new string[] { "Meta Virtual Monitor" },
+                    new ulong[] { 0 }, new string[] { "" }, out picked) == "",
+                "Intel-only machine is arc, virtual-only machine has no flavor");
+
+            string release131 = @"
+{
+  ""tag_name"": ""v1.3.1"",
+  ""name"": ""LARP v1.3.1"",
+  ""html_url"": ""https://github.com/example/runner/releases/tag/v1.3.1"",
+  ""body"": ""## v1.3.1\nComing from v1.3.0 or older: FULL, once.\n### Checksums (SHA-256)\nlarp-v1.3.1-windows-FULL.zip 646510D49837CAD8B7EFC6ADB5B48A7E1ABCAD36DA95A07BEE05CDE66E6DD7A8\nlarp-v1.3.1-windows-UPDATE.zip 48BAB3736681E32BF7BF2C4271A26DBAA7C0C32B3FC109EE647C818C0AC2B67B\nlarp-v1.3.1-amd-windows-amd-FULL.zip CC0A6FC2A5E7551D432A38A36B60C4F24F2ACA9F9630CE2B7064AAB55F50FA50\nlarp-v1.3.1-amd-windows-amd-UPDATE.zip 6F8BA3566C6250C236971159FBF3D913C2168178D2738FC8F3DC2D092F31C996\nlarp-v1.3.1-arc-windows-arc-FULL.zip 165A771190C5693CEB1F7D63743F861CF1EE8E04FFA4935EBC94BC4F14E17E2B\nlarp-v1.3.1-arc-windows-arc-UPDATE.zip 9261F0902AD991A871EA4375DD60F124C421F1578B18D68F6C45F0F63DCF5E43"",
+  ""assets"": [
+    { ""id"": 1, ""name"": ""larp-v1.3.1-amd-windows-amd-FULL.zip"", ""size"": 134476888, ""browser_download_url"": ""https://github.com/x/larp-v1.3.1-amd-windows-amd-FULL.zip"" },
+    { ""id"": 2, ""name"": ""larp-v1.3.1-amd-windows-amd-UPDATE.zip"", ""size"": 18588424, ""browser_download_url"": ""https://github.com/x/larp-v1.3.1-amd-windows-amd-UPDATE.zip"" },
+    { ""id"": 3, ""name"": ""larp-v1.3.1-arc-windows-arc-FULL.zip"", ""size"": 135903790, ""browser_download_url"": ""https://github.com/x/larp-v1.3.1-arc-windows-arc-FULL.zip"" },
+    { ""id"": 4, ""name"": ""larp-v1.3.1-arc-windows-arc-UPDATE.zip"", ""size"": 20015327, ""browser_download_url"": ""https://github.com/x/larp-v1.3.1-arc-windows-arc-UPDATE.zip"" },
+    { ""id"": 5, ""name"": ""larp-v1.3.1-windows-FULL.zip"", ""size"": 133940605, ""browser_download_url"": ""https://github.com/x/larp-v1.3.1-windows-FULL.zip"" },
+    { ""id"": 6, ""name"": ""larp-v1.3.1-windows-UPDATE.zip"", ""size"": 18052269, ""browser_download_url"": ""https://github.com/x/larp-v1.3.1-windows-UPDATE.zip"" },
+    { ""id"": 7, ""name"": ""SHA256SUMS.txt"", ""size"": 1174, ""browser_download_url"": ""https://github.com/x/SHA256SUMS.txt"" }
+  ]
+}";
+
+            RunnerInfo nv130 = new RunnerInfo();
+            nv130.Version = "1.3.0";
+            nv130.Flavor = "amd"; // stale installed flavor: hardware must override it
+            RunnerUpdate hwUpdate = RunnerUpdates.ParseRelease(nv130, release131, "windows", "1.3.0");
+            Check(hwUpdate.FullAsset != null &&
+                  hwUpdate.FullAsset.Name == "larp-v1.3.1-windows-FULL.zip" &&
+                  hwUpdate.FullAsset.Sha256.StartsWith("646510D4"),
+                "hardware NVIDIA picks the generic Windows FULL (not Arc) with its checksum");
+            Check(hwUpdate.InstallAsset != null &&
+                  hwUpdate.InstallAsset.Name == "larp-v1.3.1-windows-UPDATE.zip" &&
+                  hwUpdate.InstallAsset.Sha256.StartsWith("48BAB373") &&
+                  hwUpdate.ShaFileUrl.EndsWith("SHA256SUMS.txt"),
+                "one version behind on matching hardware gets the NVIDIA UPDATE with checksum");
+
+            RunnerInfo oldNv = new RunnerInfo();
+            oldNv.Version = "1.2.6";
+            oldNv.Flavor = "windows";
+            RunnerUpdate oldUpdate = RunnerUpdates.ParseRelease(oldNv, release131, "windows", "1.3.0");
+            Check(oldUpdate.InstallAsset != null && oldUpdate.InstallAsset.Kind == "FULL" &&
+                  oldUpdate.InstallAsset.Name == "larp-v1.3.1-windows-FULL.zip",
+                "more than one version behind gets the FULL package");
+
+            RunnerUpdate arcUpdate = RunnerUpdates.ParseRelease(nv130, release131, "arc", "1.3.0");
+            Check(arcUpdate.InstallAsset != null &&
+                  arcUpdate.InstallAsset.Name == "larp-v1.3.1-arc-windows-arc-UPDATE.zip",
+                "hardware Intel Arc picks the Arc UPDATE package");
+
+            RunnerUpdate legacyAmd = RunnerUpdates.ParseRelease(nv130, release131);
+            Check(legacyAmd.BaseVersion == "1.3.0" && legacyAmd.InstallAsset != null &&
+                  legacyAmd.InstallAsset.Name == "larp-v1.3.1-amd-windows-amd-UPDATE.zip",
+                "without hardware detection the installed flavor and notes base decide");
+
             Console.WriteLine("Runner install and rollback");
             string installRunner = Path.Combine(root, "runner-install");
             Write(Path.Combine(installRunner, "bin", "larp.exe"), "old-runner-exe");

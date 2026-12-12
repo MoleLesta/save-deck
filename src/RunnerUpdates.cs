@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace SaveDeck
 {
@@ -56,6 +57,11 @@ namespace SaveDeck
         public string ReleaseUrl = "";
         public string Notes = "";
         public string BaseVersion = "";
+        public string PreviousVersion = "";
+        public string ChosenFlavor = "";
+        public string HardwareFlavor = "";
+        public string HardwareAdapter = "";
+        public string ShaFileUrl = "";
         public string Error = "";
         public string PackageNote = "";
         public RunnerAsset FullAsset;
@@ -138,6 +144,158 @@ namespace SaveDeck
             return "";
         }
 
+        /// <summary>Display flavor label for an internal flavor id.</summary>
+        public static string FlavorLabelFor(string flavor)
+        {
+            if (string.Equals(flavor, "amd", StringComparison.OrdinalIgnoreCase)) return "AMD";
+            if (string.Equals(flavor, "arc", StringComparison.OrdinalIgnoreCase)) return "Intel Arc";
+            if (string.Equals(flavor, "linux", StringComparison.OrdinalIgnoreCase)) return "Linux";
+            if (string.Equals(flavor, "windows", StringComparison.OrdinalIgnoreCase)) return "NVIDIA";
+            return "";
+        }
+
+        /// <summary>
+        /// Detects the physical GPU vendor from the display adapters in the registry
+        /// (DriverDesc + hardware id + VRAM), ignoring virtual monitors. Returns the
+        /// package flavor ("windows" = NVIDIA, "amd", "arc") or "" when no physical
+        /// adapter could be identified. The deciding adapter name goes to adapterName.
+        /// </summary>
+        public static string DetectHardwareFlavor(out string adapterName)
+        {
+            adapterName = "";
+            List<string> names = new List<string>();
+            List<ulong> ram = new List<ulong>();
+            List<string> devices = new List<string>();
+            try
+            {
+                using (RegistryKey root = Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+                {
+                    if (root == null) return "";
+                    foreach (string subName in root.GetSubKeyNames())
+                    {
+                        int index;
+                        if (!int.TryParse(subName, NumberStyles.Integer, CultureInfo.InvariantCulture, out index))
+                            continue;
+                        using (RegistryKey sub = root.OpenSubKey(subName))
+                        {
+                            if (sub == null) continue;
+                            string desc = sub.GetValue("DriverDesc") as string;
+                            if (string.IsNullOrEmpty(desc)) continue;
+                            string device = (sub.GetValue("MatchingDeviceId") as string) ?? "";
+                            string provider = (sub.GetValue("ProviderName") as string) ?? "";
+                            ulong memory = 0;
+                            object raw = sub.GetValue("HardwareInformation.qwMemorySize");
+                            if (raw is byte[])
+                            {
+                                byte[] bytes = (byte[])raw;
+                                if (bytes.Length >= 8) memory = BitConverter.ToUInt64(bytes, 0);
+                                else if (bytes.Length > 0)
+                                {
+                                    byte[] padded = new byte[8];
+                                    Array.Copy(bytes, padded, bytes.Length);
+                                    memory = BitConverter.ToUInt64(padded, 0);
+                                }
+                            }
+                            else if (raw is long) memory = (ulong)(long)raw;
+                            else if (raw is int) memory = (ulong)(int)raw;
+                            names.Add(desc);
+                            devices.Add(device + " " + provider);
+                            ram.Add(memory);
+                        }
+                    }
+                }
+            }
+            catch { }
+            string chosen;
+            string flavor = PickHardwareFlavor(names.ToArray(), ram.ToArray(),
+                devices.ToArray(), out chosen);
+            adapterName = chosen;
+            return flavor;
+        }
+
+        /// <summary>
+        /// Chooses the package flavor from adapter descriptions (pure, testable).
+        /// Virtual/remote displays are skipped; discrete cards outrank integrated
+        /// graphics; VRAM breaks remaining ties.
+        /// </summary>
+        public static string PickHardwareFlavor(string[] names, ulong[] ramBytes,
+            string[] deviceIds, out string chosenName)
+        {
+            chosenName = "";
+            if (names == null) return "";
+            string bestFlavor = "";
+            string bestName = "";
+            long bestScore = -1;
+            ulong bestRam = 0;
+            for (int i = 0; i < names.Length; i++)
+            {
+                string name = names[i] ?? "";
+                string device = (deviceIds != null && i < deviceIds.Length && deviceIds[i] != null)
+                    ? deviceIds[i] : "";
+                ulong ram = (ramBytes != null && i < ramBytes.Length) ? ramBytes[i] : 0;
+                string flavor;
+                long score;
+                if (!ScoreAdapter(name, device, ram, out flavor, out score)) continue;
+                if (score > bestScore || (score == bestScore && ram > bestRam))
+                {
+                    bestScore = score;
+                    bestRam = ram;
+                    bestFlavor = flavor;
+                    bestName = name;
+                }
+            }
+            chosenName = bestName;
+            return bestFlavor;
+        }
+
+        private static bool ScoreAdapter(string name, string device, ulong ram,
+            out string flavor, out long score)
+        {
+            flavor = "";
+            score = 0;
+            string n = (name ?? "").ToLowerInvariant();
+            string d = (device ?? "").ToLowerInvariant();
+            // Virtual, indirect and remote displays are not the rendering GPU.
+            if (ContainsAny(n + " " + d, "virtual", "meta ", "basic display", "basic render",
+                    "indirect", "parsec", "sunshine", "remote display", "iddsample", "hyper-v"))
+                return false;
+
+            long ramBonus = (long)Math.Min(20UL, ram / (1024UL * 1024UL * 1024UL));
+            if (d.Contains("ven_10de") || ContainsAny(n + " " + d,
+                    "nvidia", "geforce", "quadro"))
+            {
+                flavor = "windows";
+                score = 100 + ramBonus;
+                return true;
+            }
+            if (d.Contains("ven_1002") || ContainsAny(n + " " + d, "radeon", "amd", "ati "))
+            {
+                flavor = "amd";
+                // Discrete Radeon RX/Pro cards outrank integrated Radeon graphics.
+                score = (ContainsAny(n, "rx ", "rx-", "firepro") || n.Contains("radeon pro"))
+                    ? 95 + ramBonus
+                    : n.Contains("graphics") ? 45 + ramBonus : 80 + ramBonus;
+                return true;
+            }
+            if (d.Contains("ven_8086") || ContainsAny(n + " " + d, "intel"))
+            {
+                flavor = "arc";
+                // Discrete Arc cards outrank integrated UHD/Iris graphics.
+                score = n.Contains("arc") ? 95 + ramBonus : 35 + ramBonus;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool ContainsAny(string text, params string[] needles)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            foreach (string needle in needles)
+                if (text.IndexOf(needle, StringComparison.Ordinal) >= 0) return true;
+            return false;
+        }
+
         private static void ParseText(RunnerInfo info, string[] lines, bool full)
         {
             if (lines == null || lines.Length == 0) return;
@@ -167,6 +325,12 @@ namespace SaveDeck
                 {
                     info.Flavor = "amd";
                     info.FlavorLabel = "AMD";
+                }
+                else if (Regex.IsMatch(first, @"\bArc\b", RegexOptions.IgnoreCase) ||
+                         Regex.IsMatch(first, @"\bIntel\b", RegexOptions.IgnoreCase))
+                {
+                    info.Flavor = "arc";
+                    info.FlavorLabel = "Intel Arc";
                 }
                 else if (Regex.IsMatch(first, @"\bNVIDIA\b", RegexOptions.IgnoreCase))
                 {
@@ -243,26 +407,51 @@ namespace SaveDeck
             }
             try
             {
-                // .NET 4.0 defaults to SSL3/TLS1.0, which GitHub no longer accepts.
-                try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; }
+                string url = "https://api.github.com/repos/" + slug + "/releases/latest";
+                string json = GetText(url);
+                if (json == null) json = "";
+
+                // The package must match the physical graphics card, detected here;
+                // the installed build's flavor is only a fallback (older signature,
+                // virtual-only adapters, registry unavailable).
+                string adapterName;
+                string hardwareFlavor = DetectHardwareFlavor(out adapterName);
+
+                // First pass only learns the latest version, so the releases list
+                // can name the version right before it (the UPDATE package's base).
+                RunnerUpdate probe = ParseRelease(info, json, "", "");
+                string previous = "";
+                try
+                {
+                    string listJson = GetText(
+                        "https://api.github.com/repos/" + slug + "/releases?per_page=50");
+                    previous = PreviousReleaseVersion(ParseReleaseTags(listJson),
+                        probe.LatestVersion);
+                }
                 catch { }
 
-                string url = "https://api.github.com/repos/" + slug + "/releases/latest";
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
-                req.Accept = "application/vnd.github+json";
-                req.Timeout = 10000;
-                req.ReadWriteTimeout = 10000;
-                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                RunnerUpdate parsed = ParseRelease(info, json, hardwareFlavor, previous);
+                parsed.HardwareAdapter = adapterName;
+                parsed.Checked = true;
 
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                // Newer releases carry checksums in a SHA256SUMS.txt asset instead
+                // of the notes; fill any gaps from that small text file.
+                bool missingSha = false;
+                foreach (RunnerAsset a in parsed.Assets)
+                    if (a.Sha256.Length == 0) { missingSha = true; break; }
+                if (missingSha && parsed.ShaFileUrl.Length > 0)
                 {
-                    string json = reader.ReadToEnd();
-                    RunnerUpdate parsed = ParseRelease(info, json);
-                    parsed.Checked = true;
-                    return parsed;
+                    try
+                    {
+                        string sums = GetText(parsed.ShaFileUrl);
+                        if (sums != null)
+                            foreach (RunnerAsset a in parsed.Assets)
+                                if (a.Sha256.Length == 0)
+                                    a.Sha256 = AssetShaFromText(sums, a.Name);
+                    }
+                    catch { }
                 }
+                return parsed;
             }
             catch (Exception ex)
             {
@@ -272,8 +461,35 @@ namespace SaveDeck
             return u;
         }
 
-        /// <summary>Parses a GitHub release JSON payload without using a network connection.</summary>
+        private static string GetText(string url)
+        {
+            // .NET 4.0 defaults to SSL3/TLS1.0, which GitHub no longer accepts.
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; }
+            catch { }
+
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "SaveDeck/" + AppPaths.AppVersion;
+            req.Accept = "application/vnd.github+json";
+            req.Timeout = 10000;
+            req.ReadWriteTimeout = 10000;
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                return reader.ReadToEnd();
+        }
+
+        /// <summary>Parses a GitHub release JSON payload without using a network connection.
+        /// The installed build's flavor decides the package (deterministic for tests).</summary>
         public static RunnerUpdate ParseRelease(RunnerInfo info, string json)
+        {
+            return ParseRelease(info, json, "", "");
+        }
+
+        /// <summary>Like ParseRelease, but a detected hardware flavor (when given)
+        /// decides the package, and previousVersion names the release right before
+        /// the latest (the UPDATE package's base; "" falls back to the notes).</summary>
+        public static RunnerUpdate ParseRelease(RunnerInfo info, string json,
+            string hardwareFlavor, string previousVersion)
         {
             RunnerUpdate u = new RunnerUpdate();
             u.Checked = true;
@@ -297,26 +513,36 @@ namespace SaveDeck
                 return u;
             }
 
-            u.BaseVersion = ParseBaseVersion(u.Notes);
+            u.PreviousVersion = previousVersion ?? "";
+            u.BaseVersion = u.PreviousVersion.Length > 0
+                ? u.PreviousVersion
+                : ParseBaseVersion(u.Notes);
             ParseAssets(json, u);
             if (info != null)
                 u.IsNewer = CompareVersions(info.Version, u.LatestVersion) < 0;
 
-            string flavor = info != null && info.Flavor.Length > 0 ? info.Flavor : "windows";
+            u.HardwareFlavor = hardwareFlavor ?? "";
+            string flavor = u.HardwareFlavor.Length > 0
+                ? u.HardwareFlavor
+                : (info != null && info.Flavor.Length > 0 ? info.Flavor : "windows");
+            u.ChosenFlavor = flavor;
+            // No cross-vendor fallback: a package for another vendor's GPU must
+            // never be offered just because the matching one is missing.
             u.FullAsset = FindAsset(u, flavor, "FULL");
             u.UpdateAsset = FindAsset(u, flavor, "UPDATE");
-            if (u.FullAsset == null && flavor != "linux") u.FullAsset = FindAsset(u, "windows", "FULL");
-            if (u.UpdateAsset == null && flavor != "linux") u.UpdateAsset = FindAsset(u, "windows", "UPDATE");
 
-            bool canUseUpdate = u.UpdateAsset != null && u.BaseVersion.Length > 0 && info != null &&
-                                CompareVersions(info.Version, u.BaseVersion) == 0;
-            u.InstallAsset = u.IsNewer ? (canUseUpdate ? u.UpdateAsset : u.FullAsset) : null;
+            string kind = u.IsNewer
+                ? ChooseInstallKind(u.LocalVersion, u.LatestVersion, u.PreviousVersion,
+                    u.BaseVersion, u.UpdateAsset != null, u.FullAsset != null)
+                : "";
+            u.InstallAsset = kind == "UPDATE" ? u.UpdateAsset
+                : kind == "FULL" ? u.FullAsset : null;
 
             if (!u.IsNewer)
                 u.PackageNote = "The installed runner is already the latest release.";
             else if (u.InstallAsset == null)
                 u.PackageNote = "No matching Windows package was found in this release.";
-            else if (canUseUpdate)
+            else if (kind == "UPDATE")
                 u.PackageNote = "Small UPDATE package (applies over v" + u.BaseVersion + ").";
             else if (u.BaseVersion.Length > 0)
                 u.PackageNote = "FULL package (UPDATE packages only apply over v" + u.BaseVersion + ").";
@@ -325,12 +551,90 @@ namespace SaveDeck
             return u;
         }
 
-        private static string ParseBaseVersion(string body)
+        /// <summary>The version an UPDATE package applies over, read from release
+        /// notes in either the old ("Shader Cache Impact vs vX") or the new
+        /// ("Coming from vX or older") wording. "" when the notes do not say.</summary>
+        public static string ParseBaseVersion(string body)
         {
             if (string.IsNullOrEmpty(body)) return "";
-            Match m = Regex.Match(body, @"Shader Cache Impact vs\s+`?v?(\d+(?:\.\d+){1,3})`?",
-                RegexOptions.IgnoreCase);
-            return m.Success ? m.Groups[1].Value : "";
+            string[] patterns = new string[]
+            {
+                @"Shader Cache Impact vs\s+`?v?(\d+(?:\.\d+){1,3})`?",
+                @"applies over\s+`?v?(\d+(?:\.\d+){1,3})`?",
+                @"only apply over\s+`?v?(\d+(?:\.\d+){1,3})`?",
+                @"Coming from\s+`?v?(\d+(?:\.\d+){1,3})`?\s+or older"
+            };
+            foreach (string pattern in patterns)
+            {
+                Match m = Regex.Match(body, pattern, RegexOptions.IgnoreCase);
+                if (m.Success) return NormalizeVersion(m.Groups[1].Value);
+            }
+            return "";
+        }
+
+        /// <summary>Stable versions from a releases-list JSON payload, newest first
+        /// (release candidates and other suffixed tags excluded).</summary>
+        public static List<string> ParseReleaseTags(string json)
+        {
+            List<string> versions = new List<string>();
+            if (string.IsNullOrEmpty(json)) return versions;
+            foreach (Match m in Regex.Matches(json,
+                "\"tag_name\"\\s*:\\s*\"([^\"]+)\""))
+            {
+                string tag = UnescapeJson(m.Groups[1].Value).Trim();
+                if (!Regex.IsMatch(tag, @"^v?\d+(?:\.\d+){1,3}$", RegexOptions.IgnoreCase))
+                    continue;
+                string version = NormalizeVersion(tag);
+                bool seen = false;
+                foreach (string existing in versions)
+                    if (CompareVersions(existing, version) == 0) { seen = true; break; }
+                if (!seen) versions.Add(version);
+            }
+            versions.Sort(delegate(string a, string b)
+            {
+                return CompareVersions(b, a);
+            });
+            return versions;
+        }
+
+        /// <summary>The stable release right before latestVersion in the chain, or "".</summary>
+        public static string PreviousReleaseVersion(List<string> sortedDescStable,
+            string latestVersion)
+        {
+            if (sortedDescStable == null || sortedDescStable.Count == 0 ||
+                string.IsNullOrEmpty(latestVersion)) return "";
+            for (int i = 0; i < sortedDescStable.Count; i++)
+            {
+                int cmp = CompareVersions(sortedDescStable[i], latestVersion);
+                if (cmp == 0) return i + 1 < sortedDescStable.Count ? sortedDescStable[i + 1] : "";
+                if (cmp < 0) return sortedDescStable[i];
+            }
+            return "";
+        }
+
+        /// <summary>
+        /// Package kind for upgrading installedVersion to latestVersion: UPDATE only
+        /// when the installed version is exactly the one before the latest (the
+        /// release-chain predecessor, or the notes' apply-over base when the chain
+        /// is unavailable); FULL for anything older; "" when up to date/ahead or
+        /// when no usable package exists.
+        /// </summary>
+        public static string ChooseInstallKind(string installedVersion, string latestVersion,
+            string previousVersion, string baseVersion, bool hasUpdate, bool hasFull)
+        {
+            if (string.IsNullOrEmpty(installedVersion) || string.IsNullOrEmpty(latestVersion))
+                return "";
+            if (CompareVersions(installedVersion, latestVersion) >= 0) return "";
+            bool oneBehind = false;
+            if (!string.IsNullOrEmpty(previousVersion) &&
+                CompareVersions(installedVersion, previousVersion) == 0)
+                oneBehind = true;
+            if (!oneBehind && !string.IsNullOrEmpty(baseVersion) &&
+                CompareVersions(installedVersion, baseVersion) == 0)
+                oneBehind = true;
+            if (oneBehind && hasUpdate) return "UPDATE";
+            if (hasFull) return "FULL";
+            return "";
         }
 
         private static void ParseAssets(string json, RunnerUpdate u)
@@ -348,6 +652,12 @@ namespace SaveDeck
                 string url = m.Groups[1].Value;
                 cursor = m.Index + m.Length;
 
+                if (string.Equals(name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                {
+                    u.ShaFileUrl = UnescapeJson(url);
+                    continue;
+                }
+
                 string kind;
                 string flavor;
                 ClassifyAsset(name, out kind, out flavor);
@@ -364,16 +674,31 @@ namespace SaveDeck
             }
         }
 
-        private static void ClassifyAsset(string name, out string kind, out string flavor)
+        /// <summary>Classifies a release asset filename by dash-separated tokens.
+        /// Vendor tokens (amd/arc) appear alongside "windows" in the newer names
+        /// (…-amd-windows-amd-…, …-arc-windows-arc-…), so they must win over the
+        /// generic windows token — the old substring check filed Arc under NVIDIA.</summary>
+        public static void ClassifyAsset(string name, out string kind, out string flavor)
         {
             kind = "";
             flavor = "";
             if (string.IsNullOrEmpty(name)) return;
             string lower = name.ToLowerInvariant();
             if (!lower.StartsWith("larp-")) return;
-            if (lower.IndexOf("-windows-amd-", StringComparison.Ordinal) >= 0) flavor = "amd";
-            else if (lower.IndexOf("-windows-", StringComparison.Ordinal) >= 0) flavor = "windows";
-            else if (lower.IndexOf("-linux-", StringComparison.Ordinal) >= 0) flavor = "linux";
+
+            bool hasAmd = false, hasArc = false, hasLinux = false, hasWindows = false;
+            foreach (string token in lower.Split('-'))
+            {
+                if (token == "amd") hasAmd = true;
+                else if (token == "arc") hasArc = true;
+                else if (token == "linux") hasLinux = true;
+                else if (token == "windows") hasWindows = true;
+            }
+            if (hasLinux && !hasWindows) flavor = "linux";
+            else if (hasAmd) flavor = "amd";
+            else if (hasArc) flavor = "arc";
+            else if (hasWindows) flavor = "windows";
+            else if (hasLinux) flavor = "linux";
             else return;
 
             if (lower.EndsWith("-full.zip", StringComparison.Ordinal)) kind = "FULL";
@@ -391,9 +716,24 @@ namespace SaveDeck
 
         private static string AssetSha(string body, string assetName)
         {
-            if (string.IsNullOrEmpty(body) || string.IsNullOrEmpty(assetName)) return "";
-            Match m = Regex.Match(body,
-                "\\|\\s*`?" + Regex.Escape(assetName) + "`?\\s*\\|[^|\\r\\n]*\\|\\s*`?([A-Fa-f0-9]{64})`?");
+            return AssetShaFromText(body, assetName);
+        }
+
+        /// <summary>Finds an asset's SHA-256 in text using any of the formats upstream
+        /// has used: the old markdown table, plain "filename  HASH" lines (current
+        /// notes), or standard sha256sum "HASH  filename" lines (SHA256SUMS.txt).</summary>
+        public static string AssetShaFromText(string text, string assetName)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(assetName)) return "";
+            string esc = Regex.Escape(assetName);
+            Match m = Regex.Match(text,
+                "\\|\\s*`?" + esc + "`?\\s*\\|[^|\\r\\n]*\\|\\s*`?([A-Fa-f0-9]{64})`?");
+            if (m.Success) return m.Groups[1].Value;
+            m = Regex.Match(text,
+                "(?<![A-Za-z0-9._\\-])`?" + esc + "`?\\s+\\*?`?([A-Fa-f0-9]{64})\\b");
+            if (m.Success) return m.Groups[1].Value;
+            m = Regex.Match(text,
+                "\\b([A-Fa-f0-9]{64})`?\\s+\\*?`?" + esc + "`?(?:\\s|$)");
             return m.Success ? m.Groups[1].Value : "";
         }
 

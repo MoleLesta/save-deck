@@ -376,7 +376,9 @@ namespace SaveDeck
             }
 
             RunnerAsset asset = runnerUpdate.InstallAsset;
-            string flavor = asset.Flavor == "amd" ? "AMD" : asset.Flavor == "linux" ? "Linux" : "NVIDIA";
+            string flavor = asset.Flavor == "amd" ? "AMD"
+                : asset.Flavor == "arc" ? "Intel Arc"
+                : asset.Flavor == "linux" ? "Linux" : "NVIDIA";
             string oldVersion = runnerInfo.DisplayVersion;
             string newVersion = runnerUpdate.LatestTag.Length > 0
                 ? runnerUpdate.LatestTag : "v" + runnerUpdate.LatestVersion;
