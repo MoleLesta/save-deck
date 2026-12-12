@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 
 namespace SaveDeck
 {
@@ -672,7 +673,9 @@ namespace SaveDeck
             string recoverRunner = Path.Combine(root, "runner-recover");
             string recoverOldFiles = Path.Combine(recoverRunner, ".cnf-old-files-0123456789abcdef0123456789abcdef");
             string recoverOldBin = Path.Combine(recoverRunner, ".cnf-old-bin-0123456789abcdef0123456789abcdef");
-            string recoverOldExe = Path.Combine(recoverOldBin, "bin", "larp.exe");
+            // Real installer layout: runner\bin is MOVED onto .cnf-old-bin-*, so
+            // the previous executable sits directly inside it (not in a bin\).
+            string recoverOldExe = Path.Combine(recoverOldBin, "larp.exe");
             Write(recoverOldExe, "old-exe-recover");
             string recoverBuild = "LARP v1.0.0 (FULL - Windows NVIDIA (main))\n" +
                 "larp.exe SHA-256: " + FileUtil.Sha256(recoverOldExe) + "\n";
@@ -737,6 +740,182 @@ namespace SaveDeck
                   File.ReadAllText(liveOldExe) == "live-new-exe" &&
                   Directory.Exists(liveStaging) && !Directory.Exists(deadStaging),
                 "recovery preserves the active staging folder while cleaning stale ones");
+
+            // UPDATE-package overlay: files the package does not carry (the
+            // bin\dlss / bin\fsr / bin\D3D12 components) survive the install.
+            Console.WriteLine("Runner component preservation and repair");
+            string overlayRunner = Path.Combine(root, "runner-overlay");
+            Write(Path.Combine(overlayRunner, "bin", "larp.exe"), "overlay-old-exe");
+            Write(Path.Combine(overlayRunner, "bin", "dlss", "nvngx_dlss.dll"), "keep-dlss");
+            Write(Path.Combine(overlayRunner, "bin", "dlss", "nvngx_dlssg.dll"), "keep-dlssg");
+            Write(Path.Combine(overlayRunner, "bin", "fsr", "amd_fidelityfx_upscaler_dx12.dll"), "keep-fsr");
+            Write(Path.Combine(overlayRunner, "bin", "D3D12", "D3D12Core.dll"), "keep-d3d12");
+            Write(Path.Combine(overlayRunner, "bin", "custom.txt"), "keep-custom");
+            Write(Path.Combine(overlayRunner, "BUILD.txt"), "LARP v1.0.0 (FULL - Windows NVIDIA (main))\n");
+            Write(Path.Combine(overlayRunner, "series-x.cmd"), "old-series-overlay");
+            string overlayPackage = Path.Combine(root, "runner-overlay-package");
+            string overlayExe = Path.Combine(overlayPackage, "bin", "larp.exe");
+            Write(overlayExe, "overlay-new-exe");
+            Write(Path.Combine(overlayPackage, "bin", "shader-replace", "new.dat"), "shader");
+            Write(Path.Combine(overlayPackage, "BUILD.txt"),
+                "LarpCity v9.9.9 - Windows NVIDIA (UPDATE)\n" +
+                "larp.exe SHA-256: " + FileUtil.Sha256(overlayExe) + "\n");
+            Write(Path.Combine(overlayPackage, "series-x.cmd"), "new-series-overlay");
+            string overlayBackupBase = Path.Combine(root, "runner-overlay-backups");
+            RunnerInstallResult overlayResult = RunnerInstaller.InstallFromPackage(
+                overlayRunner, overlayPackage, "9.9.9", "1.0.0", null, overlayBackupBase, true);
+            Check(overlayResult.Ok &&
+                  File.ReadAllText(Path.Combine(overlayRunner, "bin", "larp.exe")) == "overlay-new-exe" &&
+                  File.ReadAllText(Path.Combine(overlayRunner, "bin", "dlss", "nvngx_dlssg.dll")) == "keep-dlssg" &&
+                  File.ReadAllText(Path.Combine(overlayRunner, "bin", "fsr", "amd_fidelityfx_upscaler_dx12.dll")) == "keep-fsr" &&
+                  File.ReadAllText(Path.Combine(overlayRunner, "bin", "D3D12", "D3D12Core.dll")) == "keep-d3d12" &&
+                  File.ReadAllText(Path.Combine(overlayRunner, "bin", "custom.txt")) == "keep-custom",
+                "UPDATE overlay installs new files and keeps components the package omits");
+            Check(File.ReadAllText(Path.Combine(overlayResult.BackupPath, "bin", "larp.exe")) == "overlay-old-exe" &&
+                  File.Exists(Path.Combine(overlayResult.BackupPath, "bin", "dlss", "nvngx_dlss.dll")),
+                "overlay backup still holds the complete previous bin");
+
+            string badOverlay = Path.Combine(root, "runner-bad-overlay-package");
+            Write(Path.Combine(badOverlay, "bin", "larp.exe"), "bad-overlay-exe");
+            Write(Path.Combine(badOverlay, "bin", "bad-only.dat"), "bad");
+            Write(Path.Combine(badOverlay, "BUILD.txt"),
+                "LarpCity v9.9.9 - Windows NVIDIA (UPDATE)\n" +
+                "larp.exe SHA-256: 0000000000000000000000000000000000000000000000000000000000000000\n");
+            Write(Path.Combine(badOverlay, "series-x.cmd"), "bad-series-overlay");
+            bool overlayRolledBack = false;
+            try
+            {
+                RunnerInstaller.InstallFromPackage(overlayRunner, badOverlay, "9.9.9", "9.9.9",
+                    null, overlayBackupBase, true);
+            }
+            catch (RunnerInstallException ex) { overlayRolledBack = ex.RolledBack; }
+            Check(overlayRolledBack &&
+                  File.ReadAllText(Path.Combine(overlayRunner, "bin", "larp.exe")) == "overlay-new-exe" &&
+                  File.ReadAllText(Path.Combine(overlayRunner, "bin", "dlss", "nvngx_dlss.dll")) == "keep-dlss" &&
+                  File.ReadAllText(Path.Combine(overlayRunner, "series-x.cmd")) == "new-series-overlay" &&
+                  !File.Exists(Path.Combine(overlayRunner, "bin", "bad-only.dat")),
+                "failed UPDATE overlay rolls back completely, components included");
+
+            // Install-time heal: the runner was ALREADY missing components before
+            // the update, so the overlay had nothing to preserve; the finished
+            // install restores them from an older runner backup immediately.
+            string healRunner = Path.Combine(root, "runner-heal-on-install");
+            Write(Path.Combine(healRunner, "bin", "larp.exe"), "heal-old-exe");
+            Write(Path.Combine(healRunner, "BUILD.txt"), "LARP v1.0.0 (FULL - Windows NVIDIA (main))\n");
+            Write(Path.Combine(healRunner, "series-x.cmd"), "heal-old-series");
+            string healBackupBase = Path.Combine(root, "runner-heal-backups");
+            string healBackupBin = Path.Combine(healBackupBase, "v0.9.0-20260101-000000-abcdef", "bin");
+            Write(Path.Combine(healBackupBin, "dlss", "nvngx_dlss.dll"), "heal-dlss");
+            Write(Path.Combine(healBackupBin, "dlss", "nvngx_dlssg.dll"), "heal-dlssg");
+            Write(Path.Combine(healBackupBin, "fsr", "amd_fidelityfx_framegeneration_dx12.dll"), "heal-fsr-fg");
+            Write(Path.Combine(healBackupBin, "fsr", "amd_fidelityfx_loader_dx12.dll"), "heal-fsr-loader");
+            Write(Path.Combine(healBackupBin, "fsr", "amd_fidelityfx_upscaler_dx12.dll"), "heal-fsr-upscaler");
+            Write(Path.Combine(healBackupBin, "D3D12", "D3D12Core.dll"), "heal-d3d12");
+            string healPackage = Path.Combine(root, "runner-heal-package");
+            string healExe = Path.Combine(healPackage, "bin", "larp.exe");
+            Write(healExe, "heal-new-exe");
+            Write(Path.Combine(healPackage, "BUILD.txt"),
+                "LarpCity v9.9.9 - Windows NVIDIA (UPDATE)\n" +
+                "larp.exe SHA-256: " + FileUtil.Sha256(healExe) + "\n");
+            Write(Path.Combine(healPackage, "series-x.cmd"), "heal-new-series");
+            RunnerInstallResult healResult = RunnerInstaller.InstallFromPackage(
+                healRunner, healPackage, "9.9.9", "1.0.0", null, healBackupBase, true);
+            Check(healResult.Ok &&
+                  File.ReadAllText(Path.Combine(healRunner, "bin", "larp.exe")) == "heal-new-exe" &&
+                  File.ReadAllText(Path.Combine(healRunner, "bin", "dlss", "nvngx_dlssg.dll")) == "heal-dlssg" &&
+                  File.ReadAllText(Path.Combine(healRunner, "bin", "D3D12", "D3D12Core.dll")) == "heal-d3d12" &&
+                  RunnerInstaller.MissingRunnerComponents(healRunner).Count == 0,
+                "installing an UPDATE onto a component-broken runner heals components from the older backup");
+
+            // Missing-component repair from the previous-runner backup: only
+            // missing files are copied, existing ones are never overwritten.
+            string repairRunner = Path.Combine(root, "runner-repair");
+            Write(Path.Combine(repairRunner, "bin", "larp.exe"), "repair-exe");
+            Write(Path.Combine(repairRunner, "bin", "dlss", "nvngx_dlss.dll"), "keep-existing-dlss");
+            Write(Path.Combine(repairRunner, "BUILD.txt"), "LarpCity v1.3.1 - Windows NVIDIA (UPDATE)\n");
+            string repairBackup = Path.Combine(root, "runner-repair-backups", "v1.3.0-token", "bin");
+            Write(Path.Combine(repairBackup, "dlss", "nvngx_dlss.dll"), "backup-dlss");
+            Write(Path.Combine(repairBackup, "dlss", "nvngx_dlssg.dll"), "backup-dlssg");
+            Write(Path.Combine(repairBackup, "dlss", "nvngx_dlssd.dll"), "backup-dlssd");
+            Write(Path.Combine(repairBackup, "fsr", "amd_fidelityfx_framegeneration_dx12.dll"), "backup-fsr-fg");
+            Write(Path.Combine(repairBackup, "fsr", "amd_fidelityfx_loader_dx12.dll"), "backup-fsr-loader");
+            Write(Path.Combine(repairBackup, "fsr", "amd_fidelityfx_upscaler_dx12.dll"), "backup-fsr-upscaler");
+            Write(Path.Combine(repairBackup, "D3D12", "D3D12Core.dll"), "backup-d3d12");
+            Write(Path.Combine(repairBackup, "D3D12", "d3d12SDKLayers.dll"), "backup-layers");
+            Check(RunnerInstaller.MissingRunnerComponents(repairRunner).Count == 3,
+                "missing DLSS, FSR and D3D12 components are all detected");
+            RunnerInfo repairInfo = new RunnerInfo();
+            repairInfo.Version = "1.3.1";
+            ComponentRepairResult repaired = RunnerInstaller.RepairMissingComponents(
+                repairRunner, repairInfo, null, Path.Combine(root, "runner-repair-backups"));
+            Check(repaired.Ok && repaired.Source.Contains("backup") && repaired.FilesCopied == 7 &&
+                  File.ReadAllText(Path.Combine(repairRunner, "bin", "dlss", "nvngx_dlss.dll")) == "keep-existing-dlss" &&
+                  File.ReadAllText(Path.Combine(repairRunner, "bin", "dlss", "nvngx_dlssg.dll")) == "backup-dlssg" &&
+                  File.ReadAllText(Path.Combine(repairRunner, "bin", "fsr", "amd_fidelityfx_upscaler_dx12.dll")) == "backup-fsr-upscaler" &&
+                  File.ReadAllText(Path.Combine(repairRunner, "bin", "D3D12", "D3D12Core.dll")) == "backup-d3d12" &&
+                  RunnerInstaller.MissingRunnerComponents(repairRunner).Count == 0,
+                "repair restores only the missing files from the previous runner backup");
+
+            // Silent startup healing: backup-only repair never downloads and
+            // reports Ok=false (no throw) when no backup can supply the files;
+            // with a suitable backup it heals without version info at all.
+            string silentRunner = Path.Combine(root, "runner-silent-repair");
+            Write(Path.Combine(silentRunner, "bin", "larp.exe"), "silent-exe");
+            ComponentRepairResult silentMissed = RunnerInstaller.RepairMissingComponentsFromBackup(
+                silentRunner, null, Path.Combine(root, "runner-silent-backups-empty"));
+            Check(!silentMissed.Ok && silentMissed.FilesCopied == 0 &&
+                  RunnerInstaller.MissingRunnerComponents(silentRunner).Count == 3,
+                "backup-only repair without a backup downloads nothing and changes nothing");
+            Write(Path.Combine(repairBackup, "msvcp140.dll"), "backup-msvcp");
+            ComponentRepairResult silentHealed = RunnerInstaller.RepairMissingComponentsFromBackup(
+                silentRunner, null, Path.Combine(root, "runner-repair-backups"));
+            Check(silentHealed.Ok && silentHealed.FilesCopied == 9 &&
+                  File.ReadAllText(Path.Combine(silentRunner, "bin", "msvcp140.dll")) == "backup-msvcp" &&
+                  RunnerInstaller.MissingRunnerComponents(silentRunner).Count == 0,
+                "backup-only repair heals missing components silently at startup");
+
+            // Selective extraction (the FULL-package download path): only missing
+            // component files are copied, traversal entries are refused.
+            string extractRunner = Path.Combine(root, "runner-extract");
+            Write(Path.Combine(extractRunner, "bin", "larp.exe"), "extract-existing-exe");
+            Write(Path.Combine(extractRunner, "bin", "dlss", "nvngx_dlss.dll"), "extract-existing-dlss");
+            Write(Path.Combine(extractRunner, "bin", "vcruntime140.dll"), "extract-existing-vcruntime");
+            string extractZip = Path.Combine(root, "extract-test.zip");
+            using (FileStream zipStream = new FileStream(extractZip, FileMode.Create))
+            using (ZipArchive archive = new ZipArchive(zipStream, ZipArchiveMode.Create))
+            {
+                string[][] entries = new string[][]
+                {
+                    new string[] { "Larp/bin/larp.exe", "zip-exe" },
+                    new string[] { "Larp/bin/dlss/nvngx_dlss.dll", "zip-dlss-existing" },
+                    new string[] { "Larp/bin/dlss/nvngx_dlssg.dll", "zip-dlssg" },
+                    new string[] { "Larp/bin/fsr/amd_fidelityfx_upscaler_dx12.dll", "zip-fsr" },
+                    new string[] { "Larp/bin/msvcp140.dll", "zip-msvcp" },
+                    new string[] { "Larp/bin/vcruntime140.dll", "zip-vcruntime-existing" },
+                    new string[] { "Larp/bin/dlss/../../evil.txt", "evil" }
+                };
+                foreach (string[] item in entries)
+                {
+                    ZipArchiveEntry entry = archive.CreateEntry(item[0]);
+                    using (StreamWriter writer = new StreamWriter(entry.Open()))
+                        writer.Write(item[1]);
+                }
+            }
+            int extracted = RunnerInstaller.ExtractMissingComponents(extractZip, extractRunner,
+                new List<string> { "bin\\dlss", "bin\\fsr" });
+            Check(extracted == 2 &&
+                  File.ReadAllText(Path.Combine(extractRunner, "bin", "larp.exe")) == "extract-existing-exe" &&
+                  File.ReadAllText(Path.Combine(extractRunner, "bin", "dlss", "nvngx_dlss.dll")) == "extract-existing-dlss" &&
+                  File.ReadAllText(Path.Combine(extractRunner, "bin", "dlss", "nvngx_dlssg.dll")) == "zip-dlssg" &&
+                  File.ReadAllText(Path.Combine(extractRunner, "bin", "fsr", "amd_fidelityfx_upscaler_dx12.dll")) == "zip-fsr" &&
+                  !File.Exists(Path.Combine(root, "evil.txt")) &&
+                  !File.Exists(Path.Combine(extractRunner, "evil.txt")),
+                "selective extraction copies only missing components and refuses traversal");
+            int runtimeExtracted = RunnerInstaller.ExtractBinRuntimeFiles(extractZip, extractRunner);
+            Check(runtimeExtracted == 1 &&
+                  File.ReadAllText(Path.Combine(extractRunner, "bin", "msvcp140.dll")) == "zip-msvcp" &&
+                  File.ReadAllText(Path.Combine(extractRunner, "bin", "vcruntime140.dll")) == "extract-existing-vcruntime",
+                "bin runtime extraction copies only missing VC++ DLLs");
 
             Console.WriteLine("Display modes, overlays and launch configuration");
             Check(Manager.NormalizeDisplayMode("windowed") == "windowed", "windowed display mode kept");

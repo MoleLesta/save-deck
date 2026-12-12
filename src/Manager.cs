@@ -176,6 +176,7 @@ namespace SaveDeck
     {
         public string Text = "";
         public Color Tone = Color.FromArgb(158, 174, 200);
+        public bool DlssFilesMissing;
     }
 
     public sealed class Manager
@@ -2216,6 +2217,7 @@ namespace SaveDeck
 
             if (!hasDlss || !hasDlssG)
             {
+                info.DlssFilesMissing = true;
                 info.Text = "x" + req.Substring(0, 1) + " needs DLSS + DLSS-G files in bin\\dlss (missing).";
                 info.Tone = red;
                 return info;

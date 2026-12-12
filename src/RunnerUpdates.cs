@@ -461,7 +461,7 @@ namespace SaveDeck
             return u;
         }
 
-        private static string GetText(string url)
+        internal static string GetText(string url)
         {
             // .NET 4.0 defaults to SSL3/TLS1.0, which GitHub no longer accepts.
             try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; }

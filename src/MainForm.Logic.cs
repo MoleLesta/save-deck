@@ -39,6 +39,7 @@ namespace SaveDeck
             consoleSeg.SelectionChanged += SeriesChanged;
             displaySeg.SelectionChanged += DisplayChanged;
             frameGenSeg.SelectionChanged += FrameGenChanged;
+            repairComponentsButton.Click += RepairRunnerComponents;
             fpsCapSelect.SelectionChanged += FpsCapChanged;
             fpsToggle.CheckedChanged += FpsOverlayChanged;
             mapMouseToggle.CheckedChanged += MapMouseChanged;
@@ -150,6 +151,83 @@ namespace SaveDeck
             FrameGenStatusInfo st = manager.GetFrameGenStatus(fg, lastGameRunning || launching);
             frameGenStatusLabel.Text = st.Text;
             frameGenStatusLabel.ForeColor = st.Tone;
+            if (repairComponentsButton != null)
+            {
+                List<string> missing = RunnerInstaller.MissingRunnerComponents(manager.RunnerDir);
+                repairComponentsButton.Visible = missing.Count > 0;
+                bool dlssMissing = false;
+                foreach (string comp in missing)
+                    if (string.Equals(comp, "bin\\dlss", StringComparison.OrdinalIgnoreCase))
+                        dlssMissing = true;
+                repairComponentsButton.Text = dlssMissing
+                    ? "Install DLSS files" : "Install missing files";
+                repairComponentsButton.Enabled = !(lastGameRunning || launching);
+            }
+        }
+
+        /// <summary>Silent startup healing: when component files are missing and the
+        /// previous-runner backup still has them, restore just those files right
+        /// away (local copy only — never a download, never while the game runs,
+        /// never overwriting anything). Anything left missing keeps the one-click
+        /// repair button available on the Launch tab.</summary>
+        private void AutoRepairMissingComponentsFromBackup()
+        {
+            try
+            {
+                if (!manager.IsReady) return;
+                if (ProcessUtil.GameIsRunning()) return;
+                if (RunnerInstaller.MissingRunnerComponents(manager.RunnerDir).Count == 0) return;
+                ComponentRepairResult result =
+                    RunnerInstaller.RepairMissingComponentsFromBackup(
+                        manager.RunnerDir, delegate { }, null);
+                if (result != null && result.Ok && result.FilesCopied > 0)
+                    SetStatus("Missing runner files restored automatically from the " +
+                        "previous runner backup (" + result.FilesCopied + " files).",
+                        Theme.Green, false);
+            }
+            catch { /* the Launch-tab button remains for a manual retry */ }
+            UpdateFrameGenUi();
+        }
+
+        /// <summary>One-click automatic repair of missing runner component files
+        /// (DLSS/FSR/D3D12): from the previous-runner backup when possible, else
+        /// from the installed version's checksum-verified FULL package.</summary>
+        private void RepairRunnerComponents(object sender, EventArgs e)
+        {
+            if (ProcessUtil.GameIsRunning())
+            {
+                MessageBox.Show(this, "Close the game before installing missing runner files.",
+                    "Install missing files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (RunnerInstaller.MissingRunnerComponents(manager.RunnerDir).Count == 0)
+            {
+                UpdateFrameGenUi();
+                return;
+            }
+
+            Exception failure;
+            ComponentRepairResult result = ProgressDialog.Run<ComponentRepairResult>(this,
+                "Installing missing runner files",
+                delegate(Action<string> report)
+                {
+                    return RunnerInstaller.RepairMissingComponents(
+                        manager.RunnerDir, runnerInfo, report, null);
+                }, out failure);
+            if (failure != null)
+            {
+                MessageBox.Show(this, failure.Message, "Install missing files failed",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                SetStatus("Installing the missing runner files failed. Nothing was changed.",
+                    Theme.Amber, false);
+                UpdateFrameGenUi();
+                return;
+            }
+            SetStatus("Missing runner files installed from " +
+                (result != null && result.Source.Length > 0 ? result.Source : "the runner package") +
+                " (" + (result != null ? result.FilesCopied : 0) + " files).",
+                Theme.Green, false);
+            UpdateFrameGenUi();
         }
 
         private void FpsOverlayChanged(object sender, EventArgs e)

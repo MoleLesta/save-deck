@@ -94,6 +94,7 @@ namespace SaveDeck
         private SegmentedControl displaySeg;
         private SegmentedControl frameGenSeg;
         private Label frameGenStatusLabel;
+        private ModernButton repairComponentsButton;
         private SelectControl fpsCapSelect;
         private ToggleSwitch fpsToggle;
         private ToggleSwitch mapMouseToggle;
@@ -140,6 +141,7 @@ namespace SaveDeck
             RefreshLiveState();
             Shown += delegate
             {
+                AutoRepairMissingComponentsFromBackup();
                 CheckRunnerUpdates();
                 SyncAllBackups("startup", true);
             };
@@ -588,6 +590,20 @@ namespace SaveDeck
             frameGenStatusLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             perfGroup.Controls.Add(frameGenStatusLabel);
 
+            // One-click automatic repair for component folders an UPDATE package
+            // does not carry (bin\dlss, bin\fsr, bin\D3D12): restores them from
+            // the previous-runner backup, or downloads the FULL package of the
+            // installed version (checksum-verified) and extracts only what's missing.
+            repairComponentsButton = new ModernButton();
+            repairComponentsButton.Text = "Install DLSS files";
+            repairComponentsButton.Kind = ButtonKind.Primary;
+            repairComponentsButton.Accent = Theme.Green;
+            repairComponentsButton.Glyph = "\uE896";
+            repairComponentsButton.Font = Theme.SmallBold;
+            repairComponentsButton.SetBounds(18, 228, 170, 26);
+            repairComponentsButton.Visible = false;
+            perfGroup.Controls.Add(repairComponentsButton);
+
             Label capLabel = MakeFieldLabel("FPS cap (max frames/sec)", 18, 178);
             fpsCapFieldLabel = capLabel;
             perfGroup.Controls.Add(capLabel);
@@ -619,6 +635,11 @@ namespace SaveDeck
                 "DLSS Frame Generation (NVIDIA RTX 40/50). Needs DLSS upscaling.\n" +
                 "x2 is the safest default. x3/x4 need the MFG unlocker/runtime.\n" +
                 "This sets the frame-generation, upscaler and Reflex options.");
+            launchTip.SetToolTip(repairComponentsButton,
+                "Restore runner runtime files that are missing (DLSS, FSR, D3D12).\n" +
+                "Uses your previous-runner backup if it has them, otherwise downloads\n" +
+                "the FULL package of the installed runner version (SHA-256 verified)\n" +
+                "and installs only the missing files. Nothing else changes.");
             launchTip.SetToolTip(fpsToggle,
                 "Show The runner's one-line FPS counter in the upper-left corner:\n" +
                 "frame rate, frame time and 1% low. Press F9 in game to\n" +
@@ -850,7 +871,8 @@ namespace SaveDeck
                 displayHintLabel.SetBounds(16, 142, lw2 - 32, 18);
                 frameGenFieldLabel.SetBounds(16, 12, 240, 18);
                 frameGenSeg.SetBounds(16, 34, lw2 - 32, 34);
-                frameGenStatusLabel.SetBounds(16, 74, lw2 - 32, 16);
+                frameGenStatusLabel.SetBounds(16, 74, Math.Max(120, lw2 - 210), 16);
+                repairComponentsButton.SetBounds(lw2 - 186, 72, 170, 22);
                 fpsCapFieldLabel.SetBounds(16, 104, 240, 18);
                 fpsCapSelect.SetBounds(16, 124, lw2 - 32, 34);
                 fpsToggle.SetBounds(16, 14, lw2 - 32, 32);
@@ -877,7 +899,8 @@ namespace SaveDeck
                 displayHintLabel.SetBounds(16, 132, lw - 32, 16);
                 frameGenFieldLabel.SetBounds(16, 12, 240, 18);
                 frameGenSeg.SetBounds(16, 34, lw - 32, 32);
-                frameGenStatusLabel.SetBounds(16, 72, lw - 32, 16);
+                frameGenStatusLabel.SetBounds(16, 72, Math.Max(120, lw - 210), 16);
+                repairComponentsButton.SetBounds(lw - 186, 70, 170, 22);
                 fpsCapFieldLabel.SetBounds(16, 96, 240, 18);
                 fpsCapSelect.SetBounds(16, 116, lw - 32, 32);
                 fpsToggle.SetBounds(16, 14, halfW - 32, 30);

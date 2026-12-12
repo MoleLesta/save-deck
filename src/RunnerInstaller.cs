@@ -37,6 +37,14 @@ namespace SaveDeck
         }
     }
 
+    public sealed class ComponentRepairResult
+    {
+        public bool Ok;
+        public string Source = "";
+        public int FilesCopied;
+        public List<string> Components = new List<string>();
+    }
+
     /// <summary>
     /// Downloads a release ZIP, checks its version and SHA-256, and swaps only the runner's
     /// program files. Profiles, the data junction, cache, mods and user config stay untouched.
@@ -91,7 +99,8 @@ namespace SaveDeck
                         ", expected v" + update.LatestVersion + ".");
 
                 RunnerInstallResult result = InstallFromPackage(runnerDir, packageRoot,
-                    update.LatestVersion, info.Version, report, null);
+                    update.LatestVersion, info.Version, report, null,
+                    string.Equals(asset.Kind, "UPDATE", StringComparison.OrdinalIgnoreCase));
                 result.PackageName = asset.Name;
                 result.DownloadedBytes = downloaded;
                 return result;
@@ -112,12 +121,24 @@ namespace SaveDeck
             }
         }
 
-        /// <summary>
-        /// Installs an already-extracted package. Public so the sandbox self-test can exercise
-        /// the swap and rollback without downloading anything.
-        /// </summary>
         public static RunnerInstallResult InstallFromPackage(string runnerDir, string packageRoot,
             string expectedVersion, string oldVersion, Action<string> report, string backupBase)
+        {
+            return InstallFromPackage(runnerDir, packageRoot, expectedVersion, oldVersion,
+                report, backupBase, false);
+        }
+
+        /// <summary>
+        /// Installs an already-extracted package. Public so the sandbox self-test can exercise
+        /// the swap and rollback without downloading anything. With overlayBin (UPDATE
+        /// packages, which deliberately omit component folders like bin\dlss), every
+        /// existing bin file the package does not carry is preserved — matching the
+        /// zip's extract-over-an-existing-folder instructions — while the whole-bin
+        /// backup/rollback semantics stay intact.
+        /// </summary>
+        public static RunnerInstallResult InstallFromPackage(string runnerDir, string packageRoot,
+            string expectedVersion, string oldVersion, Action<string> report, string backupBase,
+            bool overlayBin)
         {
             if (report == null) report = delegate { };
             if (string.IsNullOrEmpty(runnerDir) || !Directory.Exists(runnerDir))
@@ -170,6 +191,8 @@ namespace SaveDeck
                 report("Installing new runner files...");
                 Directory.Move(Path.Combine(packageRoot, "bin"), runnerBin);
                 newBinInstalled = true;
+                if (overlayBin && oldBinMoved)
+                    PreserveMissingBinFiles(oldBin, runnerBin, report);
 
                 foreach (string file in Directory.GetFiles(packageRoot))
                 {
@@ -207,6 +230,24 @@ namespace SaveDeck
                 result.Ok = true;
                 result.OldVersion = oldVersion;
                 result.NewVersion = after.Version;
+                // Belt and braces: a runner that was already missing components
+                // before this update (so the overlay had nothing to preserve)
+                // is healed from an older runner backup right away, while those
+                // backups still exist (SaveBackup prunes them below). Optional
+                // components must never fail an otherwise verified install; the
+                // Launch-tab repair button remains as the fallback.
+                try
+                {
+                    if (MissingRunnerComponents(runnerDir).Count > 0)
+                    {
+                        ComponentRepairResult heal =
+                            RepairMissingComponentsFromBackup(runnerDir, report, backupBase);
+                        if (heal != null && heal.Ok && heal.FilesCopied > 0)
+                            report("Restored " + heal.FilesCopied +
+                                " missing runner files from a previous runner backup.");
+                    }
+                }
+                catch { }
                 result.BackupPath = SaveBackup(runnerDir, oldBin, oldFiles, oldVersion, token,
                     backupBase, report);
                 result.OldTitleId = oldTitleId;
@@ -255,6 +296,47 @@ namespace SaveDeck
             }
         }
 
+        /// <summary>UPDATE-package overlay: copies back every previous bin file that
+        /// the package does not carry (the bin\dlss / bin\fsr / bin\D3D12 component
+        /// folders upstream UPDATE zips omit), leaving package versions of shared
+        /// files untouched. The previous bin folder still holds the originals, so
+        /// backup and rollback keep their whole-folder semantics.</summary>
+        private static void PreserveMissingBinFiles(string oldBinDir, string runnerBin,
+            Action<string> report)
+        {
+            try
+            {
+                // oldBinDir IS the moved-aside previous bin folder (Directory.Move
+                // of runnerBin onto it), so its files sit directly inside it.
+                // Tolerate the nested bin\ shape too, for folders left by other
+                // tools/fixtures that wrapped the bin in a subfolder.
+                string oldBin = OldBinFolder(oldBinDir);
+                if (!Directory.Exists(oldBin) || !Directory.Exists(runnerBin)) return;
+                string oldRoot = Path.GetFullPath(oldBin).TrimEnd('\\') + "\\";
+                string newRoot = Path.GetFullPath(runnerBin).TrimEnd('\\') + "\\";
+                HashSet<string> present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string file in Directory.GetFiles(runnerBin, "*", SearchOption.AllDirectories))
+                    present.Add(Path.GetFullPath(file).Substring(newRoot.Length));
+                int copied = 0;
+                foreach (string file in Directory.GetFiles(oldBin, "*", SearchOption.AllDirectories))
+                {
+                    string rel = Path.GetFullPath(file).Substring(oldRoot.Length);
+                    if (present.Contains(rel)) continue;
+                    string dest = Path.Combine(runnerBin, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    File.Copy(file, dest, true);
+                    copied++;
+                }
+                if (copied > 0)
+                    report("Kept " + copied + " existing runner files the UPDATE package does not carry.");
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException(
+                    "Preserving existing runner files from the previous bin failed: " + ex.Message);
+            }
+        }
+
         /// <summary>First title-id folder directly under a root's data folder, or "".
         /// Read-only: used to notice a runner major upgrade's title ("key") change.</summary>
         private static string DetectDataTitleId(string rootDir)
@@ -271,6 +353,19 @@ namespace SaveDeck
             }
             catch { }
             return "";
+        }
+
+        /// <summary>The actual previous-bin folder inside a .cnf-old-bin-* leftover
+        /// (or the moved-aside bin passed to the overlay): usually the folder
+        /// itself, since the installer moves runner\bin onto it directly; the
+        /// nested bin\ shape is also accepted.</summary>
+        private static string OldBinFolder(string oldBinDir)
+        {
+            string nested = Path.Combine(oldBinDir, "bin");
+            if (File.Exists(Path.Combine(nested, "larp.exe")) &&
+                !File.Exists(Path.Combine(oldBinDir, "larp.exe")))
+                return nested;
+            return oldBinDir;
         }
 
         /// <summary>True when bin/larp.exe exists and matches the version file
@@ -361,7 +456,7 @@ namespace SaveDeck
             string restoreBin = "";
             foreach (string dir in oldBins)
             {
-                string candidate = Path.Combine(dir, "bin");
+                string candidate = OldBinFolder(dir);
                 if (File.Exists(Path.Combine(candidate, "larp.exe")))
                 {
                     restoreBin = candidate;
@@ -400,6 +495,368 @@ namespace SaveDeck
                     null, false);
             }
             report("Previous runner restored from the interrupted update; continuing.");
+        }
+
+        /// <summary>Optional runner component folders a FULL package carries but an
+        /// UPDATE package deliberately omits, with the files that must be in them.</summary>
+        private static string[][] ComponentSpecs()
+        {
+            return new string[][]
+            {
+                new string[] { "bin\\dlss", "nvngx_dlss.dll", "nvngx_dlssg.dll" },
+                new string[] { "bin\\fsr",
+                    "amd_fidelityfx_framegeneration_dx12.dll",
+                    "amd_fidelityfx_loader_dx12.dll",
+                    "amd_fidelityfx_upscaler_dx12.dll" },
+                new string[] { "bin\\D3D12", "D3D12Core.dll" }
+            };
+        }
+
+        /// <summary>VC++ runtime DLLs that live directly in bin\ (not in a component
+        /// folder). They are restored opportunistically when a backup/package has
+        /// them, but are not treated as required components: different builds may
+        /// rely on the system runtime instead, so their absence alone must never
+        /// make the repair button appear forever.</summary>
+        private static string[] BinRuntimeFiles()
+        {
+            return new string[] { "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll" };
+        }
+
+        private static int CopyBinRuntimeFiles(string sourceBinDir, string runnerBinDir)
+        {
+            int copied = 0;
+            foreach (string name in BinRuntimeFiles())
+            {
+                string src = Path.Combine(sourceBinDir, name);
+                string dest = Path.Combine(runnerBinDir, name);
+                if (File.Exists(src) && !File.Exists(dest))
+                {
+                    Directory.CreateDirectory(runnerBinDir);
+                    File.Copy(src, dest, true);
+                    copied++;
+                }
+            }
+            return copied;
+        }
+
+        /// <summary>Component folders (relative paths) whose required files are absent.</summary>
+        public static List<string> MissingRunnerComponents(string runnerDir)
+        {
+            List<string> missing = new List<string>();
+            bool exists = !string.IsNullOrEmpty(runnerDir) && Directory.Exists(runnerDir);
+            foreach (string[] spec in ComponentSpecs())
+            {
+                bool bad = !exists;
+                if (exists)
+                {
+                    for (int i = 1; i < spec.Length; i++)
+                        if (!File.Exists(Path.Combine(runnerDir, spec[0], spec[i])))
+                        {
+                            bad = true;
+                            break;
+                        }
+                }
+                if (bad) missing.Add(spec[0]);
+            }
+            return missing;
+        }
+
+        /// <summary>
+        /// Restores missing optional components (DLSS/FSR/D3D12 runtime files) without
+        /// manual copying: first from the newest previous-runner backup that has them
+        /// (instant, offline), otherwise by downloading the installed version's FULL
+        /// package, verifying its SHA-256, and extracting only the missing component
+        /// files. Existing files are never overwritten, and the temp download is
+        /// always removed.
+        /// </summary>
+        public static ComponentRepairResult RepairMissingComponents(string runnerDir,
+            RunnerInfo info, Action<string> report, string backupBase)
+        {
+            return RepairMissingComponentsCore(runnerDir, info, report, backupBase, true);
+        }
+
+        /// <summary>Backup-only variant for silent startup healing: restores missing
+        /// components from the newest previous-runner backup when one has them,
+        /// but never downloads anything. Returns Ok=false (without throwing for
+        /// the no-backup case) when no backup can supply the files, so the caller
+        /// can quietly leave the one-click button in place.</summary>
+        public static ComponentRepairResult RepairMissingComponentsFromBackup(string runnerDir,
+            Action<string> report, string backupBase)
+        {
+            return RepairMissingComponentsCore(runnerDir, null, report, backupBase, false);
+        }
+
+        private static ComponentRepairResult RepairMissingComponentsCore(string runnerDir,
+            RunnerInfo info, Action<string> report, string backupBase, bool allowDownload)
+        {
+            if (report == null) report = delegate { };
+            if (string.IsNullOrEmpty(runnerDir) || !Directory.Exists(runnerDir))
+                throw new RunnerInstallException("The Runner folder was not found.", null, false);
+            if (ProcessUtil.GameIsRunning())
+                throw new RunnerInstallException(
+                    "Close the game before installing missing runner files.", null, false);
+
+            ComponentRepairResult result = new ComponentRepairResult();
+            List<string> missing = MissingRunnerComponents(runnerDir);
+            result.Components = missing;
+            if (missing.Count == 0)
+            {
+                result.Ok = true;
+                result.Source = "nothing missing";
+                return result;
+            }
+
+            string backupRoot = FindBackupComponentSource(runnerDir, backupBase, missing);
+            if (backupRoot.Length > 0)
+            {
+                report("Restoring missing runner files from the previous runner backup...");
+                int copied = 0;
+                foreach (string comp in missing)
+                    copied += CopyComponentTree(Path.Combine(backupRoot, comp),
+                        Path.Combine(runnerDir, comp));
+                copied += CopyBinRuntimeFiles(Path.Combine(backupRoot, "bin"),
+                    Path.Combine(runnerDir, "bin"));
+                result.Source = "previous runner backup";
+                result.FilesCopied = copied;
+            }
+            else
+            {
+                if (!allowDownload)
+                {
+                    result.Ok = false;
+                    result.Source = "";
+                    return result;
+                }
+                if (info == null || info.Version.Length == 0 || info.RepoSlug.Length == 0)
+                    throw new RunnerInstallException(
+                        "The installed runner version is unknown, so the matching FULL " +
+                        "package cannot be downloaded automatically.", null, false);
+                string adapterName;
+                string flavor = RunnerUpdates.DetectHardwareFlavor(out adapterName);
+                if (flavor.Length == 0)
+                    flavor = info.Flavor.Length > 0 ? info.Flavor : "windows";
+
+                report("Downloading the FULL package for runner v" + info.Version + "...");
+                string json = RunnerUpdates.GetText(
+                    "https://api.github.com/repos/" + info.RepoSlug +
+                    "/releases/tags/v" + info.Version);
+                RunnerUpdate release = RunnerUpdates.ParseRelease(info, json, flavor, "");
+                RunnerAsset full = release.FullAsset;
+                if (full == null || full.Url.Length == 0)
+                    throw new RunnerInstallException(
+                        "No FULL package for " + RunnerUpdates.FlavorLabelFor(flavor) +
+                        " was found in runner v" + info.Version + ".", null, false);
+                if (full.Sha256.Length == 0 && release.ShaFileUrl.Length > 0)
+                {
+                    try
+                    {
+                        string sums = RunnerUpdates.GetText(release.ShaFileUrl);
+                        if (sums != null)
+                            full.Sha256 = RunnerUpdates.AssetShaFromText(sums, full.Name);
+                    }
+                    catch { }
+                }
+                if (full.Sha256.Length == 0)
+                    throw new RunnerInstallException(
+                        "The update server did not provide a SHA-256 checksum for " +
+                        full.Name + ", so the download cannot be verified. " +
+                        "Refusing to install it.", null, false);
+
+                string work = Path.Combine(Path.GetTempPath(), "SaveDeck",
+                    "component-repair-" + Guid.NewGuid().ToString("N"));
+                string zip = Path.Combine(work, full.Name);
+                int copied;
+                try
+                {
+                    Directory.CreateDirectory(work);
+                    Download(full.Url, zip, full.Size, report);
+                    report("Verifying the download...");
+                    string actual = FileUtil.Sha256(zip);
+                    if (actual.Length == 0 ||
+                        !actual.Equals(full.Sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("The downloaded ZIP failed its SHA-256 check.");
+                    report("Installing missing runner files from the FULL package...");
+                    copied = ExtractMissingComponents(zip, runnerDir, missing);
+                    copied += ExtractBinRuntimeFiles(zip, runnerDir);
+                }
+                catch (RunnerInstallException) { throw; }
+                catch (Exception ex)
+                {
+                    throw new RunnerInstallException(
+                        "Installing the missing runner files failed: " + ex.Message, ex, false);
+                }
+                finally
+                {
+                    TryDeleteDir(work);
+                }
+                result.Source = "FULL package v" + info.Version;
+                result.FilesCopied = copied;
+            }
+
+            List<string> still = MissingRunnerComponents(runnerDir);
+            if (still.Count > 0)
+                throw new RunnerInstallException(
+                    "Some runner files are still missing after the repair: " +
+                    string.Join(", ", still.ToArray()) + ".", null, false);
+            result.Ok = true;
+            return result;
+        }
+
+        private static string FindBackupComponentSource(string runnerDir, string backupBase,
+            List<string> missing)
+        {
+            List<string> candidates = new List<string>();
+            string baseDir = !string.IsNullOrEmpty(backupBase)
+                ? backupBase
+                : Path.Combine(AppPaths.ConfigDir, "runner-backups");
+            try
+            {
+                if (Directory.Exists(baseDir))
+                    foreach (string dir in Directory.GetDirectories(baseDir))
+                        candidates.Add(dir);
+            }
+            catch { }
+            try
+            {
+                foreach (string dir in Directory.GetDirectories(runnerDir, ".cnf-runner-backup-*"))
+                    candidates.Add(dir);
+            }
+            catch { }
+            candidates.Sort(delegate(string a, string b)
+            {
+                DateTime ta = DateTime.MinValue, tb = DateTime.MinValue;
+                try { ta = Directory.GetLastWriteTime(a); } catch { }
+                try { tb = Directory.GetLastWriteTime(b); } catch { }
+                return tb.CompareTo(ta);
+            });
+            foreach (string candidate in candidates)
+            {
+                bool all = true;
+                foreach (string comp in missing)
+                {
+                    foreach (string[] spec in ComponentSpecs())
+                    {
+                        if (!string.Equals(spec[0], comp, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        for (int i = 1; i < spec.Length; i++)
+                            if (!File.Exists(Path.Combine(candidate, comp, spec[i])))
+                                all = false;
+                    }
+                }
+                if (all) return candidate;
+            }
+            return "";
+        }
+
+        private static int CopyComponentTree(string srcDir, string dstDir)
+        {
+            int copied = 0;
+            if (!Directory.Exists(srcDir)) return 0;
+            string srcRoot = Path.GetFullPath(srcDir).TrimEnd('\\') + "\\";
+            foreach (string file in Directory.GetFiles(srcDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = Path.GetFullPath(file).Substring(srcRoot.Length);
+                string dest = Path.Combine(dstDir, rel);
+                if (File.Exists(dest)) continue; // never overwrite what is already there
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                File.Copy(file, dest, true);
+                copied++;
+            }
+            return copied;
+        }
+
+        /// <summary>Extracts only the given component folders (paths like "bin\dlss")
+        /// from a package ZIP into the runner folder, skipping files that already
+        /// exist and refusing entries that would escape their component folder.
+        /// Returns the number of files copied.</summary>
+        public static int ExtractMissingComponents(string zipPath, string runnerDir,
+            List<string> components)
+        {
+            int copied = 0;
+            using (FileStream stream = File.OpenRead(zipPath))
+            using (ZipArchive zip = new ZipArchive(stream, ZipArchiveMode.Read))
+            {
+                foreach (ZipArchiveEntry entry in zip.Entries)
+                {
+                    if (entry.Name.Length == 0) continue;
+                    string rel = entry.FullName.Replace('/', '\\');
+                    foreach (string comp in components)
+                    {
+                        string targetRel = null;
+                        int at = rel.IndexOf("\\" + comp + "\\", StringComparison.OrdinalIgnoreCase);
+                        if (at >= 0) targetRel = rel.Substring(at + 1);
+                        else if (rel.StartsWith(comp + "\\", StringComparison.OrdinalIgnoreCase))
+                            targetRel = rel;
+                        if (targetRel == null) continue;
+
+                        bool bad = false;
+                        foreach (string segment in targetRel.Split('\\'))
+                            if (segment == "..") { bad = true; break; }
+                        if (bad) continue;
+
+                        string dest = Path.GetFullPath(Path.Combine(runnerDir, targetRel));
+                        string compRoot = Path.GetFullPath(Path.Combine(runnerDir, comp))
+                            .TrimEnd('\\') + "\\";
+                        if (!dest.StartsWith(compRoot, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (File.Exists(dest)) continue;
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                        using (Stream input = entry.Open())
+                        using (FileStream output = new FileStream(dest, FileMode.Create,
+                            FileAccess.Write, FileShare.None))
+                        {
+                            byte[] buffer = new byte[BufferSize];
+                            int read;
+                            while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                                output.Write(buffer, 0, read);
+                        }
+                        copied++;
+                        break;
+                    }
+                }
+            }
+            return copied;
+        }
+
+        /// <summary>Extracts the bin-root VC++ runtime DLLs from a package ZIP when
+        /// present and missing in the runner. Opportunistic only (see
+        /// BinRuntimeFiles): absence in the package is not an error.</summary>
+        public static int ExtractBinRuntimeFiles(string zipPath, string runnerDir)
+        {
+            int copied = 0;
+            string runnerBin = Path.GetFullPath(Path.Combine(runnerDir, "bin"))
+                .TrimEnd('\\') + "\\";
+            using (FileStream stream = File.OpenRead(zipPath))
+            using (ZipArchive zip = new ZipArchive(stream, ZipArchiveMode.Read))
+            {
+                foreach (ZipArchiveEntry entry in zip.Entries)
+                {
+                    if (entry.Name.Length == 0) continue;
+                    string rel = entry.FullName.Replace('/', '\\');
+                    foreach (string name in BinRuntimeFiles())
+                    {
+                        bool match =
+                            rel.Equals("bin\\" + name, StringComparison.OrdinalIgnoreCase) ||
+                            rel.EndsWith("\\bin\\" + name, StringComparison.OrdinalIgnoreCase);
+                        if (!match) continue;
+                        string dest = Path.Combine(runnerBin, name);
+                        if (File.Exists(dest)) continue;
+                        Directory.CreateDirectory(runnerBin);
+                        using (Stream input = entry.Open())
+                        using (FileStream output = new FileStream(dest, FileMode.Create,
+                            FileAccess.Write, FileShare.None))
+                        {
+                            byte[] buffer = new byte[BufferSize];
+                            int read;
+                            while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                                output.Write(buffer, 0, read);
+                        }
+                        copied++;
+                        break;
+                    }
+                }
+            }
+            return copied;
         }
 
         /// <summary>Names of interrupted-update temp folders (.cnf-old-*/.cnf-staging-*) in a runner folder.</summary>
