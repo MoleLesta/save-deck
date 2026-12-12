@@ -114,10 +114,13 @@ namespace SaveDeck
     }
 
     /// <summary>
-    /// Passcode confirmation for deliberate, hard-to-undo actions: a fresh
-    /// 6-digit code is generated each time and the confirm button stays
-    /// disabled until the user types exactly that code. Same friction pattern
-    /// as the permanent backup-delete dialog.
+    /// Passcode confirmation for deliberate maintenance actions (NOT deletion):
+    /// a fresh 6-digit code is generated each time and the confirm button stays
+    /// disabled until the user types exactly that code. Same friction as the
+    /// permanent backup-delete dialog, but deliberately dressed in calm
+    /// cyan/green maintenance colors - the red/amber danger styling is
+    /// reserved exclusively for deleting profiles and backups, so a routine
+    /// cleanup never looks like a profile deletion at first glance.
     /// </summary>
     public sealed class CodeConfirmDialog : Form
     {
@@ -163,7 +166,7 @@ namespace SaveDeck
             Label heading = new Label();
             heading.Text = title;
             heading.Font = Theme.H2;
-            heading.ForeColor = Theme.Amber;
+            heading.ForeColor = Theme.Cyan;
             heading.BackColor = Color.Transparent;
             heading.SetBounds(24, 18, 472, 28);
             Controls.Add(heading);
@@ -202,8 +205,8 @@ namespace SaveDeck
 
             ModernButton confirmButton = new ModernButton();
             confirmButton.Text = confirmText;
-            confirmButton.Kind = ButtonKind.Danger;
-            confirmButton.Accent = Theme.Amber;
+            confirmButton.Kind = ButtonKind.Primary;
+            confirmButton.Accent = Theme.Cyan;
             confirmButton.Font = Theme.SmallBold;
             confirmButton.SetBounds(24, 364, 228, 44);
             confirmButton.Enabled = false;
@@ -253,7 +256,7 @@ namespace SaveDeck
                 Theme.BgTop, Theme.Bg, 90f))
                 e.Graphics.FillRectangle(br, ClientRectangle);
             using (LinearGradientBrush strip = new LinearGradientBrush(
-                new Rectangle(0, 0, Math.Max(1, Width), 4), Theme.Amber, Theme.Cyan, 0f))
+                new Rectangle(0, 0, Math.Max(1, Width), 4), Theme.Cyan, Theme.Green, 0f))
                 e.Graphics.FillRectangle(strip, new Rectangle(0, 0, Width, 4));
             base.OnPaint(e);
         }

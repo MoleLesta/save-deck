@@ -727,7 +727,7 @@ namespace SaveDeck
             cleanCacheButton = new ModernButton();
             cleanCacheButton.Text = "Clean stale cache";
             cleanCacheButton.Kind = ButtonKind.Primary;
-            cleanCacheButton.Accent = Theme.Amber;
+            cleanCacheButton.Accent = Theme.Cyan;
             cleanCacheButton.Glyph = "\uE74D";
             cleanCacheButton.Font = Theme.SmallBold;
             cleanCacheButton.SetBounds(16, 100, 170, 28);

@@ -462,7 +462,12 @@ namespace SaveDeck
             string when = scan.Cutoff == DateTime.MinValue
                 ? "the runner was installed"
                 : scan.Cutoff.ToString("yyyy-MM-dd HH:mm");
-            string body = "Permanently delete stale runner cache?\n\n" +
+            // Step 1 - a calm preview first (the same style as the runner-update
+            // confirmation). The passcode box must never be the first thing the
+            // user sees: it belongs to the permanent-deletion flow visually in
+            // every other app, and borrowing that look for a routine cleanup
+            // frightened exactly the person it was meant to protect.
+            string preview = "Clean stale runner cache?\n\n" +
                 "Files: " + scan.StaleCount.ToString("N0") + " (" + FileUtil.FormatBytes(scan.StaleBytes) + ")\n" +
                 "Runner " + version + " was installed " + when + ". Only cache files " +
                 "untouched since then are listed - leftovers from the previous runner version.\n\n" +
@@ -473,9 +478,27 @@ namespace SaveDeck
                 "data\\ and profiles\\, which are not in this list. Also untouched: " +
                 "dstorage, images and the live cache indexes.\n" +
                 "If a deleted entry is still needed, the runner rebuilds it on demand.\n\n" +
-                "This cannot be undone.";
+                "Continue? You will then type a one-time code to confirm.";
+            if (MessageBox.Show(this, preview, "Clean stale cache",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                SetStatus("Stale cache cleaning cancelled. Nothing was deleted.", Theme.Faint, false);
+                return;
+            }
 
-            if (!CodeConfirmDialog.Show(this, "Clean stale cache", body, "Clean cache")) return;
+            // Step 2 - the passcode, in calm cyan maintenance styling that is
+            // deliberately nothing like the red permanent-deletion dialog.
+            string confirmBody = "Delete " + scan.StaleCount.ToString("N0") +
+                " stale cache files (" + FileUtil.FormatBytes(scan.StaleBytes) + ")?\n\n" +
+                "Only the two cache folders named in the preview are affected. " +
+                "Saves, profiles and backups cannot be deleted here.\n\n" +
+                "Deleted entries rebuild automatically if the runner needs them again.";
+            if (!CodeConfirmDialog.Show(this, "Runner cache cleanup", confirmBody, "Clean cache"))
+            {
+                SetStatus("Stale cache cleaning cancelled. Nothing was deleted.", Theme.Faint, false);
+                return;
+            }
             if (ProcessUtil.GameIsRunning())
             {
                 MessageBox.Show(this, "Close the game before cleaning its cache.",
