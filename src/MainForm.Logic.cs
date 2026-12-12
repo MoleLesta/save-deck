@@ -424,7 +424,7 @@ namespace SaveDeck
                         ? "Close the game before cleaning the cache."
                         : "Delete ≈" + FileUtil.FormatBytes(scan.StaleBytes) + " (" + scan.StaleCount +
                           " files) the runner has not touched since " + version +
-                          " was installed. A passcode confirmation is required.");
+                          " was installed. You will see a preview first.");
             }
             if (openCacheButton != null) openCacheButton.Enabled = !busy;
         }
@@ -478,23 +478,13 @@ namespace SaveDeck
                 "data\\ and profiles\\, which are not in this list. Also untouched: " +
                 "dstorage, images and the live cache indexes.\n" +
                 "If a deleted entry is still needed, the runner rebuilds it on demand.\n\n" +
-                "Continue? You will then type a one-time code to confirm.";
+                "Clean now?";
+            // One calm preview is the only gate: these are regenerable cache
+            // files, not saves, so no passcode belongs in this interaction.
+            // (Passcodes stay reserved for permanently deleting backups.)
             if (MessageBox.Show(this, preview, "Clean stale cache",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            {
-                SetStatus("Stale cache cleaning cancelled. Nothing was deleted.", Theme.Faint, false);
-                return;
-            }
-
-            // Step 2 - the passcode, in calm cyan maintenance styling that is
-            // deliberately nothing like the red permanent-deletion dialog.
-            string confirmBody = "Delete " + scan.StaleCount.ToString("N0") +
-                " stale cache files (" + FileUtil.FormatBytes(scan.StaleBytes) + ")?\n\n" +
-                "Only the two cache folders named in the preview are affected. " +
-                "Saves, profiles and backups cannot be deleted here.\n\n" +
-                "Deleted entries rebuild automatically if the runner needs them again.";
-            if (!CodeConfirmDialog.Show(this, "Runner cache cleanup", confirmBody, "Clean cache"))
             {
                 SetStatus("Stale cache cleaning cancelled. Nothing was deleted.", Theme.Faint, false);
                 return;

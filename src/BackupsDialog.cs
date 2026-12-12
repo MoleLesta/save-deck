@@ -2136,8 +2136,8 @@ namespace SaveDeck
                 BackColor = Theme.Bg;
                 ForeColor = Theme.Text;
                 Font = Theme.Body;
-                // Same generous geometry as CodeConfirmDialog: warning text
-                // must never clip mid-sentence at large display scaling.
+                // Generous geometry: warning text must never clip
+                // mid-sentence at large display scaling.
                 ClientSize = new Size(520, 424);
                 DoubleBuffered = true;
 
