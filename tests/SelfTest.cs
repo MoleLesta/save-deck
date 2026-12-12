@@ -1927,6 +1927,38 @@ namespace SaveDeck
             Check(updateAborted &&
                   SaveBackups.Latest(cfg.BackupDir, "GateShrink").Stamp == gateShrinkLatestStamp,
                 "the runner-update pre-snapshot aborts on suspicious saves before anything changes");
+            // Version-folder churn: the real save layout bumps saves\<container>\vNN\ on
+            // every save and drops the old folder. That is normal progression, not loss.
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contA", "v3", "0"), "ver-a-v1");
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contA", "v3", "1"), "x");
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contB", "v7", "0"), "ver-b-v1");
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contB", "v7", "manifest"), "m");
+            m.BackupProfile("GateVer", "manual", null);
+            // Normal progression: versions bump (v3->v4, v7->v8), old folders dropped, one file added.
+            FileUtil.DeleteTreeSafe(Path.Combine(profiles, "GateVer", id, "saves", "contA", "v3"));
+            FileUtil.DeleteTreeSafe(Path.Combine(profiles, "GateVer", id, "saves", "contB", "v7"));
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contA", "v4", "0"), "ver-a-v2-with-more-progress");
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contA", "v4", "1"), "x");
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contA", "v4", "blobs"), "blob");
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contB", "v8", "0"), "ver-b-v2");
+            Write(Path.Combine(profiles, "GateVer", id, "saves", "contB", "v8", "manifest"), "m");
+            // Rehearse the stale false quarantine a raw-path heuristic leaves behind:
+            // same current stamp, but version-aware comparison says the state is fine.
+            SaveBackups.CreateNamed(cfg.BackupDir, "GateVer", Path.Combine(profiles, "GateVer", id),
+                id, "auto sync", null, SaveBackups.QuarantineName);
+            BackupAttempt verBump = m.AutoBackup("GateVer", "auto sync", null);
+            BackupInfo verPrev = SaveBackups.Slot(cfg.BackupDir, "GateVer", SaveBackups.PreviousName);
+            Check(verBump.Backup != null && !verBump.Blocked &&
+                  SaveBackups.Slot(cfg.BackupDir, "GateVer", SaveBackups.QuarantineName) == null &&
+                  verPrev != null &&
+                  File.ReadAllText(Path.Combine(verPrev.Dir, "saves", "contA", "v3", "0")) == "ver-a-v1",
+                "version-folder churn passes the gate, promotes, and self-heals a stale quarantine");
+            // Real loss under the bumped versions still blocks: 2 of 5 version-free files gone.
+            File.Delete(Path.Combine(profiles, "GateVer", id, "saves", "contA", "v4", "0"));
+            File.Delete(Path.Combine(profiles, "GateVer", id, "saves", "contB", "v8", "0"));
+            BackupAttempt verLoss = m.AutoBackup("GateVer", "auto sync", null);
+            Check(verLoss.Blocked && verLoss.BlockReason.Contains("missing"),
+                "real file loss under a bumped version folder still blocks");
             // Rename migrates previous too; deleting previous never orphans the profile.
             Write(Path.Combine(profiles, "GateRename", id, "saves", "slot1", "save.dat"), "rename-v1");
             m.BackupProfile("GateRename", "manual", null);

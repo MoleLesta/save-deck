@@ -910,9 +910,13 @@ namespace SaveDeck
             if (latest.FormatVersion < SaveBackups.CurrentFormat) return true; // upgrade pass
             if (string.Equals(latest.Stamp, stamp, StringComparison.Ordinal)) return false;
             // A suspicious candidate already quarantined under this exact stamp needs
-            // a user decision, not another automatic pass.
+            // a user decision, not another automatic pass — but only while it still
+            // looks suspicious. If the evidence is gone (e.g. a heuristic fix reclassifies
+            // the state), the block self-heals: the backup proceeds and promotion clears
+            // the stale quarantine.
             BackupInfo quarantined = SaveBackups.Slot(BackupRoot, name, SaveBackups.QuarantineName);
-            if (quarantined != null && string.Equals(quarantined.Stamp, stamp, StringComparison.Ordinal))
+            if (quarantined != null && string.Equals(quarantined.Stamp, stamp, StringComparison.Ordinal) &&
+                SuspectReasonFor(pi, latest, stamp).Length > 0)
                 return false;
             return true;
         }

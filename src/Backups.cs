@@ -1115,20 +1115,31 @@ namespace SaveDeck
 
                 Dictionary<string, long> baseline = Inventory(baselineDir, false);
                 Dictionary<string, long> current = Inventory(titleDir, true);
+                // Compare saves paths without their version segments: this game's saves
+                // live under saves\<container>\vNN\... and every normal save bumps NN
+                // (v11 -> v12, v313 -> v327) and drops the old folder, which raw path
+                // comparison would misread as mass file loss. The container + file name
+                // identify the save; the version number is churn, not identity.
+                Dictionary<string, long> oldSaves = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, long> newSaves = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                foreach (KeyValuePair<string, long> entry in baseline)
+                    if (IsSavesPath(entry.Key)) oldSaves[VersionFreePath(entry.Key)] = entry.Value;
+                foreach (KeyValuePair<string, long> entry in current)
+                    if (IsSavesPath(entry.Key)) newSaves[VersionFreePath(entry.Key)] = entry.Value;
+
                 int oldCount = 0, missing = 0, zeroed = 0;
                 long oldBytes = 0, newBytes = 0;
-                foreach (KeyValuePair<string, long> entry in baseline)
+                foreach (KeyValuePair<string, long> entry in oldSaves)
                 {
-                    if (!IsSavesPath(entry.Key)) continue;
                     oldCount++;
                     oldBytes += entry.Value;
                     long now;
-                    if (!current.TryGetValue(entry.Key, out now)) missing++;
+                    if (!newSaves.TryGetValue(entry.Key, out now)) missing++;
                     else if (entry.Value > 0 && now == 0) zeroed++;
                 }
                 if (oldCount == 0) return "";
-                foreach (KeyValuePair<string, long> entry in current)
-                    if (IsSavesPath(entry.Key)) newBytes += entry.Value;
+                foreach (KeyValuePair<string, long> entry in newSaves)
+                    newBytes += entry.Value;
 
                 List<string> parts = new List<string>();
                 if (missing * 4 >= oldCount)
@@ -1150,6 +1161,26 @@ namespace SaveDeck
         private static bool IsSavesPath(string rel)
         {
             return rel != null && rel.StartsWith("saves\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>The relative path with every "v&lt;digits&gt;" segment removed (see the
+        /// version-churn note in SuspiciousSaveChange).</summary>
+        private static string VersionFreePath(string rel)
+        {
+            string[] parts = rel.Split('\\');
+            List<string> kept = new List<string>();
+            foreach (string part in parts)
+            {
+                if (part.Length > 1 && (part[0] == 'v' || part[0] == 'V'))
+                {
+                    bool digits = true;
+                    for (int i = 1; i < part.Length; i++)
+                        if (part[i] < '0' || part[i] > '9') { digits = false; break; }
+                    if (digits) continue;
+                }
+                kept.Add(part);
+            }
+            return string.Join("\\", kept.ToArray());
         }
 
         /// <summary>The rolling "latest" snapshot, or (before migration) the newest legacy one.</summary>
