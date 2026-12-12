@@ -129,12 +129,12 @@ namespace SaveDeck
             if (ProcessUtil.GameIsRunning())
                 throw new RunnerInstallException(
                     "Close the game before updating the runner.", null, false);
-            string orphans = FindInstallTemps(runnerDir);
-            if (orphans.Length > 0)
-                throw new RunnerInstallException(
-                    "An interrupted previous update left temporary folders in the Runner folder:\n" +
-                    orphans + "\n\nMove or delete those .cnf-* folders yourself (your previous runner " +
-                    "files may be inside .cnf-old-bin-*), then try again.", null, false);
+            // A previous attempt interrupted mid-update can leave its own temp
+            // folders behind; recover from them instead of blocking every retry
+            // (the staging area is pure scratch, and a consistent runner makes
+            // the old-bin/old-files leftovers redundant — an inconsistent one
+            // is restored from them before proceeding).
+            RecoverInterruptedTemps(runnerDir, report);
 
             string packagedVersion = RunnerUpdates.Detect(packageRoot).Version;
             if (expectedVersion.Length > 0 &&
@@ -271,6 +271,112 @@ namespace SaveDeck
             }
             catch { }
             return "";
+        }
+
+        /// <summary>True when bin/larp.exe exists and matches the version file
+        /// (BUILD.txt version present, and the executable SHA-256 matches when
+        /// the version file advertises one).</summary>
+        private static bool RunnerConsistent(string runnerDir)
+        {
+            try
+            {
+                string exe = Path.Combine(runnerDir, "bin", "larp.exe");
+                if (!File.Exists(exe)) return false;
+                if (RunnerUpdates.Detect(runnerDir).Version.Length == 0) return false;
+                string sha = RunnerUpdates.ReadExeSha(runnerDir);
+                if (sha.Length > 0)
+                {
+                    string actual = FileUtil.Sha256(exe);
+                    if (actual.Length == 0 ||
+                        !actual.Equals(sha, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static List<string> TempDirs(string runnerDir, string prefix)
+        {
+            List<string> result = new List<string>();
+            try
+            {
+                foreach (string dir in Directory.GetDirectories(runnerDir))
+                    if (Path.GetFileName(dir).StartsWith(prefix,
+                        StringComparison.OrdinalIgnoreCase))
+                        result.Add(dir);
+            }
+            catch { }
+            return result;
+        }
+
+        /// <summary>
+        /// Recovers from temp folders an interrupted previous install left behind.
+        /// Staging areas are scratch and always removed. When the runner itself is
+        /// consistent (verified executable), old-bin/old-files leftovers are stale
+        /// and removed; when it is not, the pre-swap bin and root files are first
+        /// restored from them. Throws only when the runner stays inconsistent.
+        /// </summary>
+        private static void RecoverInterruptedTemps(string runnerDir, Action<string> report)
+        {
+            List<string> staging = TempDirs(runnerDir, ".cnf-staging-");
+            List<string> oldBins = TempDirs(runnerDir, ".cnf-old-bin-");
+            List<string> oldFiles = TempDirs(runnerDir, ".cnf-old-files-");
+            if (staging.Count == 0 && oldBins.Count == 0 && oldFiles.Count == 0) return;
+
+            report("Cleaning up after an interrupted previous update...");
+            foreach (string dir in staging) TryDeleteDir(dir);
+
+            if (RunnerConsistent(runnerDir))
+            {
+                foreach (string dir in oldBins) TryDeleteDir(dir);
+                foreach (string dir in oldFiles) TryDeleteDir(dir);
+                return;
+            }
+
+            string runnerBin = Path.Combine(runnerDir, "bin");
+            string restoreBin = "";
+            foreach (string dir in oldBins)
+            {
+                string candidate = Path.Combine(dir, "bin");
+                if (File.Exists(Path.Combine(candidate, "larp.exe")))
+                {
+                    restoreBin = candidate;
+                    break;
+                }
+            }
+            if (restoreBin.Length > 0)
+            {
+                try
+                {
+                    if (Directory.Exists(runnerBin)) FileUtil.DeleteTreeSafe(runnerBin);
+                    Directory.Move(restoreBin, runnerBin);
+                }
+                catch { }
+            }
+            foreach (string dir in oldBins) TryDeleteDir(dir);
+            foreach (string dir in oldFiles)
+            {
+                try
+                {
+                    foreach (string file in Directory.GetFiles(dir))
+                        File.Copy(file, Path.Combine(runnerDir, Path.GetFileName(file)), true);
+                }
+                catch { }
+                TryDeleteDir(dir);
+            }
+
+            if (!RunnerConsistent(runnerDir))
+            {
+                string left = FindInstallTemps(runnerDir);
+                throw new RunnerInstallException(
+                    "A previous interrupted update left the runner folder inconsistent" +
+                    (left.Length > 0 ? " (temporary folders remain: " + left + ")" : "") +
+                    ".\n\nYour saves and profiles were not touched. Please check the bin " +
+                    "folder and BUILD.txt in the runner folder yourself, then try again.",
+                    null, false);
+            }
+            report("Previous runner restored from the interrupted update; continuing.");
         }
 
         /// <summary>Names of interrupted-update temp folders (.cnf-old-*/.cnf-staging-*) in a runner folder.</summary>

@@ -649,6 +649,66 @@ namespace SaveDeck
             Check(Directory.GetDirectories(installRunner, ".cnf-old-*").Length == 0,
                 "rollback leaves no temporary folders");
 
+            // Interrupted-update recovery: a stale staging folder (the exact
+            // failure a killed download leaves) no longer blocks the install.
+            string recoveryPackage = Path.Combine(root, "runner-recovery-package");
+            string recoveryPackageExe = Path.Combine(recoveryPackage, "bin", "larp.exe");
+            Write(recoveryPackageExe, "new-runner-exe");
+            Write(Path.Combine(recoveryPackage, "BUILD.txt"),
+                "LARP v9.9.9 (FULL - Windows NVIDIA (main))\n" +
+                "larp.exe SHA-256: " + FileUtil.Sha256(recoveryPackageExe) + "\n");
+            Write(Path.Combine(recoveryPackage, "series-x.cmd"), "new-series-x");
+            string staleStaging = Path.Combine(installRunner, ".cnf-staging-537955527f77414792dacc5a6a04a6da");
+            Write(Path.Combine(staleStaging, "extract", "bin", "larp.exe"), "stale-extract-exe");
+            RunnerInstallResult recoverStaging = RunnerInstaller.InstallFromPackage(
+                installRunner, recoveryPackage, "9.9.9", "9.9.9", null, backupBase);
+            Check(recoverStaging.Ok && !Directory.Exists(staleStaging) &&
+                  File.ReadAllText(Path.Combine(installRunner, "bin", "larp.exe")) == "new-runner-exe",
+                "stale staging folder from an interrupted update is cleaned and install proceeds");
+
+            // Inconsistent runner (bin gone mid-swap): the old bin and root files
+            // are restored from the leftovers first, then the update proceeds and
+            // the recovered previous version ends up in the runner backup.
+            string recoverRunner = Path.Combine(root, "runner-recover");
+            string recoverOldFiles = Path.Combine(recoverRunner, ".cnf-old-files-0123456789abcdef0123456789abcdef");
+            string recoverOldBin = Path.Combine(recoverRunner, ".cnf-old-bin-0123456789abcdef0123456789abcdef");
+            string recoverOldExe = Path.Combine(recoverOldBin, "bin", "larp.exe");
+            Write(recoverOldExe, "old-exe-recover");
+            string recoverBuild = "LARP v1.0.0 (FULL - Windows NVIDIA (main))\n" +
+                "larp.exe SHA-256: " + FileUtil.Sha256(recoverOldExe) + "\n";
+            Write(Path.Combine(recoverOldFiles, "BUILD.txt"), recoverBuild);
+            Write(Path.Combine(recoverOldFiles, "series-x.cmd"), "old-series-recover");
+            Write(Path.Combine(recoverRunner, "BUILD.txt"),
+                "LARP v9.9.9 (FULL - Windows NVIDIA (main))\n");
+            Write(Path.Combine(recoverRunner, "series-x.cmd"), "broken-partial-series");
+            Write(Path.Combine(recoverRunner, ".cnf-staging-fedcba9876543210fedcba9876543210", "junk.txt"), "junk");
+            Write(recoveryPackageExe, "new-runner-exe"); // previous install moved the package bin
+            RunnerInstallResult recovered = RunnerInstaller.InstallFromPackage(
+                recoverRunner, recoveryPackage, "9.9.9", "1.0.0", null, backupBase);
+            Check(recovered.Ok && recovered.NewVersion == "9.9.9" &&
+                  File.ReadAllText(Path.Combine(recovered.BackupPath, "bin", "larp.exe")) == "old-exe-recover" &&
+                  RunnerInstaller.FindInstallTemps(recoverRunner).Length == 0,
+                "interrupted swap is rolled back from leftovers, then updated cleanly");
+
+            // Truly inconsistent (no bin anywhere, BUILD sha matches nothing):
+            // still refused, but the scratch staging is cleaned first.
+            string brokenRunner = Path.Combine(root, "runner-broken");
+            Write(Path.Combine(brokenRunner, "BUILD.txt"),
+                "LARP v1.0.0 (FULL - Windows NVIDIA (main))\n" +
+                "larp.exe SHA-256: 1111111111111111111111111111111111111111111111111111111111111111\n");
+            string brokenStaging = Path.Combine(brokenRunner, ".cnf-staging-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            Write(Path.Combine(brokenStaging, "junk.txt"), "junk");
+            bool refusedBroken = false;
+            Write(recoveryPackageExe, "new-runner-exe"); // previous install moved the package bin
+            try
+            {
+                RunnerInstaller.InstallFromPackage(brokenRunner, recoveryPackage, "9.9.9", "1.0.0",
+                    null, backupBase);
+            }
+            catch (RunnerInstallException) { refusedBroken = true; }
+            Check(refusedBroken && !Directory.Exists(brokenStaging),
+                "unrecoverable inconsistent runner is refused after staging cleanup");
+
             Console.WriteLine("Display modes, overlays and launch configuration");
             Check(Manager.NormalizeDisplayMode("windowed") == "windowed", "windowed display mode kept");
             Check(Manager.NormalizeDisplayMode("fullscreen") == "fullscreen", "fullscreen display mode kept");
