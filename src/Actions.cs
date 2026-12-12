@@ -550,8 +550,9 @@ namespace SaveDeck
 
         /// <summary>
         /// Brings every profile's isolated snapshot up to date. Profiles whose saves did not
-        /// change are skipped by the fingerprint check, so this is safe to run on startup, while
-        /// idle and after a game session. It never runs while the game is writing saves.
+        /// change are skipped by the fingerprint check, so this is safe to run on startup and
+        /// after a game session. It never runs while the game is writing saves. Suspicious
+        /// (partially lost) saves are quarantined instead of replacing the good backup.
         /// </summary>
         private string SyncAllBackups(string kind, bool quiet)
         {
@@ -574,6 +575,7 @@ namespace SaveDeck
             int made = 0;
             long bytes = 0;
             string error = "";
+            List<string> blocked = new List<string>();
             foreach (ProfileInfo pi in profiles)
             {
                 if (pi == null) continue;
@@ -587,20 +589,36 @@ namespace SaveDeck
                         made++;
                         bytes += attempt.Backup.Bytes;
                     }
+                    else if (attempt.Blocked)
+                    {
+                        blocked.Add("\"" + pi.Name + "\"");
+                    }
                 }
                 catch (Exception ex) { error = ex.Message; }
             }
 
+            string tail = "";
             if (made > 0)
             {
                 string note = "Backed up " + made + (made == 1 ? " profile" : " profiles") +
                     " (" + FileUtil.FormatBytes(bytes) + ").";
                 SetStatus(note, Theme.Green, false);
-                return "  " + note;
+                tail = "  " + note;
             }
-            if (!quiet && error.Length > 0)
+            if (blocked.Count > 0)
+            {
+                // Blocked is the safe outcome, never an error: the good backups are
+                // untouched and the suspicious candidate sits in local quarantine.
+                string note = "Automatic backup blocked for " + string.Join(", ", blocked.ToArray()) +
+                    " — the current saves look damaged compared with the last good backup. " +
+                    "Nothing was overwritten. Open the Backups tab to restore the good backup " +
+                    "or back up anyway.";
+                SetStatus(note, Theme.Amber, false);
+                tail += "  ⚠ " + note;
+            }
+            else if (made == 0 && !quiet && error.Length > 0)
                 SetStatus("Backup sync failed: " + error, Theme.Amber, false);
-            return "";
+            return tail;
         }
 
         /// <summary>
@@ -617,6 +635,11 @@ namespace SaveDeck
                 BackupAttempt attempt = manager.AutoBackup(name, kind, null, quiet);
                 if (attempt.Backup != null)
                     note = "  Backed up saves (" + attempt.Backup.SizeText + ").";
+                else if (attempt.Blocked)
+                    // Not trapped by the gate: the last good backup is already safe, and
+                    // the destructive action itself never touches the backup store.
+                    note = "  Automatic backup blocked (saves look damaged: " + attempt.BlockReason +
+                           "); the last good backup is unchanged.";
                 return true;
             }
             catch (Exception ex)
@@ -831,7 +854,9 @@ namespace SaveDeck
             catch { running = launching; }
             if (!running)
             {
-                SyncAllBackups("before close", true);
+                // No final backup pass on close: startup and after-game already cover
+                // every legitimate change, and a last-second capture is exactly the
+                // propagation path a user closing the app to stop it does not want.
                 if (liveTimer != null) liveTimer.Stop();
                 return;
             }

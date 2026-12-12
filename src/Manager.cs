@@ -705,11 +705,68 @@ namespace SaveDeck
         private void EnqueueBackupSyncs(BackupInfo info)
         {
             if (info == null) return;
+            EnqueueOneSync(info);
+            // Promotion rotates the displaced latest into "previous": that generation changed
+            // too, so queue it alongside in the same mode (the external mirror reconciles the
+            // whole store either way). Quarantine is never enqueued here.
+            if (info.IsLatest)
+            {
+                try
+                {
+                    BackupInfo previous = SaveBackups.Slot(BackupRoot, info.Profile, SaveBackups.PreviousName);
+                    if (previous != null && !string.Equals(previous.Dir, info.Dir, StringComparison.OrdinalIgnoreCase))
+                        EnqueueOneSync(previous);
+                }
+                catch { }
+            }
+            CloudSync.EnqueueExternalSync(Config, BackupRoot);
+        }
+
+        private void EnqueueOneSync(BackupInfo info)
+        {
+            if (info == null || info.IsQuarantine) return;
             if (Config.CloudEnabled && CloudSync.IsSignedIn(Config))
                 CloudSync.EnqueueUpload(Config, info);
             else if (Config.CloudEnabled && !string.IsNullOrEmpty(Config.CloudDrivePath))
                 CloudSync.EnqueueLocalMirror(Config, info);
-            CloudSync.EnqueueExternalSync(Config, BackupRoot);
+        }
+
+        /// <summary>
+        /// Human-readable reason the current saves look damaged versus the last good
+        /// snapshot, or "" when the change looks like normal play. A deliberate restore of
+        /// "previous"/"before-restore" counts as trusted: its content matching a retained
+        /// good snapshot is never treated as damage.
+        /// </summary>
+        private string SuspectReasonFor(ProfileInfo pi, BackupInfo baseline, string stamp)
+        {
+            try
+            {
+                if (pi == null || baseline == null || string.IsNullOrEmpty(baseline.Dir) ||
+                    string.IsNullOrEmpty(pi.TitleDir)) return "";
+                try
+                {
+                    foreach (string slot in new string[] { SaveBackups.PreviousName, SaveBackups.BeforeRestoreName })
+                    {
+                        BackupInfo retained = SaveBackups.Slot(BackupRoot, pi.Name, slot);
+                        if (retained != null && stamp.Length > 0 &&
+                            string.Equals(retained.Stamp, stamp, StringComparison.Ordinal))
+                            return "";
+                    }
+                }
+                catch { }
+                return SaveBackups.SuspiciousSaveChange(baseline.Dir, pi.TitleDir);
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>Why an automatic backup of this profile would be blocked right now, or "".</summary>
+        public string SuspiciousSaveChange(string name)
+        {
+            ProfileInfo pi = GetProfile(name);
+            if (pi == null || pi.TitleDir == null) return "";
+            BackupInfo latest = SaveBackups.Latest(BackupRoot, name);
+            string stamp = SaveBackups.Fingerprint(pi.TitleDir);
+            return SuspectReasonFor(pi, latest, stamp);
         }
 
         /// <summary>
@@ -812,6 +869,30 @@ namespace SaveDeck
                 return attempt;
             }
 
+            // Damage gate: every automatic path funnels through here (startup, after-game,
+            // before switch/delete, runner update via SnapshotAllProfiles). A candidate that
+            // looks like partial save loss versus the last good snapshot is quarantined
+            // locally instead of replacing it — latest/previous and both mirrors stay
+            // untouched, and nothing syncs. The exact rejected content is remembered by its
+            // quarantine stamp so repeated triggers do not re-capture it.
+            string suspect = SuspectReasonFor(pi, latest, stamp);
+            if (suspect.Length > 0)
+            {
+                attempt.Blocked = true;
+                attempt.Skipped = true;
+                attempt.BlockReason = suspect;
+                BackupInfo quarantined = null;
+                try { quarantined = SaveBackups.Slot(BackupRoot, name, SaveBackups.QuarantineName); }
+                catch { }
+                if (quarantined == null || !string.Equals(quarantined.Stamp, stamp, StringComparison.Ordinal))
+                {
+                    quarantined = SaveBackups.CreateNamed(BackupRoot, name, pi.TitleDir,
+                        TitleId, kind, progress, SaveBackups.QuarantineName);
+                }
+                attempt.Quarantined = quarantined;
+                return attempt;
+            }
+
             attempt.Backup = BackupProfile(name, kind, progress, afterExit);
             return attempt;
         }
@@ -822,13 +903,18 @@ namespace SaveDeck
             if (!Config.BackupsEnabled) return false;
             ProfileInfo pi = GetProfile(name);
             if (pi == null || pi.TitleDir == null || !pi.SavesHaveFiles || pi.SavesBroken) return false;
-            if (SaveBackups.IsDeletedSuppressed(BackupRoot, name,
-                    SaveBackups.Fingerprint(pi.TitleDir))) return false;
+            string stamp = SaveBackups.Fingerprint(pi.TitleDir);
+            if (SaveBackups.IsDeletedSuppressed(BackupRoot, name, stamp)) return false;
             BackupInfo latest = SaveBackups.Latest(BackupRoot, name);
             if (latest == null || latest.Stamp.Length == 0) return true;
             if (latest.FormatVersion < SaveBackups.CurrentFormat) return true; // upgrade pass
-            return !string.Equals(latest.Stamp, SaveBackups.Fingerprint(pi.TitleDir),
-                StringComparison.Ordinal);
+            if (string.Equals(latest.Stamp, stamp, StringComparison.Ordinal)) return false;
+            // A suspicious candidate already quarantined under this exact stamp needs
+            // a user decision, not another automatic pass.
+            BackupInfo quarantined = SaveBackups.Slot(BackupRoot, name, SaveBackups.QuarantineName);
+            if (quarantined != null && string.Equals(quarantined.Stamp, stamp, StringComparison.Ordinal))
+                return false;
+            return true;
         }
 
         /// <summary>
@@ -861,6 +947,16 @@ namespace SaveDeck
                         latest.FormatVersion >= SaveBackups.CurrentFormat)
                     {
                         upToDate++;
+                        continue;
+                    }
+                    // Same damage gate as the automatic paths: suspicious saves abort the
+                    // runner update before anything changes (the good backups stay put).
+                    string suspect = SuspectReasonFor(pi, latest, stamp);
+                    if (suspect.Length > 0)
+                    {
+                        problems.Add("\"" + pi.Name + "\": the current saves look damaged compared " +
+                            "with the last good backup (" + suspect + "). Restore the good backup, " +
+                            "or back up manually if the change is intentional, then try again.");
                         continue;
                     }
                     if (progress != null)
@@ -1022,6 +1118,9 @@ namespace SaveDeck
             result.TitleMigrated = titleMigrated;
             result.FromTitleId = titleMigrated ? backup.TitleId : "";
             SaveBackups.ApplyRetention(BackupRoot, name, NormalizeBackupKeep(Config.BackupKeep));
+            // A successful restore resolves any quarantine block for this profile: the
+            // restored content is a retained good snapshot by definition.
+            SaveBackups.ClearQuarantine(BackupRoot, name);
             return result;
         }
 
@@ -1122,6 +1221,9 @@ namespace SaveDeck
             {
                 foreach (BackupInfo b in ListBackups(owner))
                 {
+                    // A quarantined candidate is damaged-state evidence, not a good
+                    // backup keeping the profile alive.
+                    if (b.IsQuarantine) continue;
                     if (excludeLocalDir != null &&
                         string.Equals(b.Dir, excludeLocalDir, StringComparison.OrdinalIgnoreCase)) continue;
                     return true;

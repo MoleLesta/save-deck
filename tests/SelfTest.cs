@@ -1056,11 +1056,12 @@ namespace SaveDeck
                 Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "alpha-run-" + i);
                 m.BackupProfile("Alpha", "manual", null);
             }
-            Check(m.ListBackups("Alpha").Count == 1,
-                "rolling backups keep exactly one snapshot per profile");
-            Check(m.ListBackups("Alpha")[0].IsLatest &&
-                  Directory.GetDirectories(SaveBackups.ProfileRoot(cfg.BackupDir, "Alpha")).Length == 1,
-                "the single snapshot is the rolling latest folder");
+            Check(m.ListBackups("Alpha").Count == 2 &&
+                  m.ListBackups("Alpha")[0].IsLatest && m.ListBackups("Alpha")[1].IsPrevious,
+                "rolling backups keep latest plus the previous generation per profile");
+            Check(Directory.GetDirectories(SaveBackups.ProfileRoot(cfg.BackupDir, "Alpha")).Length == 2 &&
+                  File.ReadAllText(Path.Combine(m.ListBackups("Alpha")[1].Dir, "saves", "slot1", "save.dat")) == "alpha-run-3",
+                "previous holds the generation latest replaced");
             Check(changedBackup.Backup.Dir == firstBackup.Dir,
                 "every backup updates the same rolling folder in place");
             Check(File.ReadAllText(Path.Combine(firstBackup.Dir, "saves", "slot1", "save.dat")) == "alpha-run-4",
@@ -1384,8 +1385,9 @@ namespace SaveDeck
             Check(!Directory.Exists(betaMirrorDir) &&
                   CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
                       { return b.Profile != "Beta"; }) &&
-                  m.GetProfile("Beta") == null,
-                "deleting an updated backup permanently removes its stale cloud copy too (and the profile, it was the last backup)");
+                  m.GetProfile("Beta") != null &&
+                  m.ListBackups("Beta").Count == 1 && m.ListBackups("Beta")[0].IsPrevious,
+                "deleting an updated backup permanently removes its stale cloud copy too (the previous generation keeps the profile)");
             Write(Path.Combine(profiles, "Beta", id, "saves", "slot1", "save.dat"), "beta-recreated");
 
             // Deleting the rolling "latest" also purges same-profile legacy timestamped
@@ -1403,8 +1405,9 @@ namespace SaveDeck
             Check(!Directory.Exists(gammaMirrorProfile) &&
                   CloudSync.ListCloudBackupsLocal(cfg).TrueForAll(delegate(BackupInfo b)
                       { return b.Profile != "Beta"; }) &&
-                  m.GetProfile("Beta") == null,
-                "deleting latest also purges legacy cloud folders of the same profile (and the profile)");
+                  m.GetProfile("Beta") != null &&
+                  m.ListBackups("Beta").Count == 1 && m.ListBackups("Beta")[0].IsPrevious,
+                "deleting latest also purges legacy cloud folders of the same profile (previous generation keeps the profile)");
 
             // Cloud-only profile with no rolling copy anywhere: mirror prune keeps only
             // its newest legacy snapshot (a lone cloud backup is never auto-deleted).
@@ -1470,9 +1473,9 @@ namespace SaveDeck
             Check(extSnap1.Dir == extSnap2.Dir && extSnap2.IsLatest,
                 "repeated backups update the same rolling latest folder");
             ExternalSyncResult sync1 = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
-            Check(sync1.Copied == 1 && sync1.Total == CloudSync.CountLocalSnapshots(cfg.BackupDir) &&
+            Check(sync1.Copied == sync1.Total && sync1.Total == CloudSync.CountLocalSnapshots(cfg.BackupDir) &&
                   CloudSync.CountExternalSnapshots(cfg) == sync1.Total,
-                "external sync copies the single rolling snapshot");
+                "external sync copies every local snapshot (rolling latest + previous)");
             string extSnap1Name = Path.GetFileName(extSnap1.Dir.TrimEnd('\\'));
             Check(File.Exists(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "backup.ini")) &&
                   File.ReadAllText(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "saves", "slot1", "save.dat")) == "ext-v2",
@@ -1488,9 +1491,10 @@ namespace SaveDeck
             cfg.ExternalMirrorPath = extPathSaved;
             cfg.CloudEnabled = true;
             ExternalSyncResult syncUpdate = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
-            Check(syncUpdate.Copied == 1 &&
-                  File.ReadAllText(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "saves", "slot1", "save.dat")) == "ext-v3",
-                "external sync re-copies the rolling snapshot when its content changes");
+            Check(syncUpdate.Copied == 2 &&
+                  File.ReadAllText(Path.Combine(extMirror, "snapshots", "Alpha", extSnap1Name, "saves", "slot1", "save.dat")) == "ext-v3" &&
+                  File.ReadAllText(Path.Combine(extMirror, "snapshots", "Alpha", SaveBackups.PreviousName, "saves", "slot1", "save.dat")) == "ext-v2",
+                "external sync re-copies the rolling snapshots (latest + previous) when their content changes");
             ExternalSyncResult syncAgain = CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
             Check(syncAgain.Copied == 0 && syncAgain.Removed == 0,
                 "external sync is idempotent after a rolling update");
@@ -1506,8 +1510,9 @@ namespace SaveDeck
             Check(extLocal != null && Directory.Exists(extLocalMirrorDir),
                 "setup: snapshot exists locally and on the external mirror");
             m.DeleteBackup(extLocal);
-            Check(!Directory.Exists(extLocalMirrorDir) && m.GetProfile("Alpha") == null,
-                "deleting a backup also removes its external copy (and the profile: it was the last backup)");
+            Check(!Directory.Exists(extLocalMirrorDir) && m.GetProfile("Alpha") != null &&
+                  m.ListBackups("Alpha").Exists(delegate(BackupInfo b) { return b.IsPrevious; }),
+                "deleting a backup also removes its external copy (the previous generation keeps the profile)");
             // Recreate Alpha's saves for the integrity / duplicate fixtures that follow.
             Write(Path.Combine(profiles, "Alpha", id, "saves", "slot1", "save.dat"), "ext-v3");
             Write(Path.Combine(profiles, "Alpha", id, "settings.ini"), "alpha-settings");
@@ -1563,18 +1568,20 @@ namespace SaveDeck
                 "duplicate gets its own first backup under its own name, source untouched");
             Write(Path.Combine(profiles, "AlphaCopy", id, "saves", "slot1", "save.dat"), "copy-diverged");
             BackupAttempt copyOwn = m.AutoBackup("AlphaCopy", "auto sync", null);
-            Check(copyOwn.Backup != null && m.ListBackups("AlphaCopy").Count == 1 &&
+            Check(copyOwn.Backup != null && m.ListBackups("AlphaCopy").Count == 2 &&
+                  m.ListBackups("AlphaCopy")[0].IsLatest && m.ListBackups("AlphaCopy")[1].IsPrevious &&
+                  File.ReadAllText(Path.Combine(m.ListBackups("AlphaCopy")[1].Dir, "saves", "slot1", "save.dat")) == "ext-v3" &&
                   m.ListBackups("Alpha").Count == alphaBackupCount,
-                "duplicate backs up its own changed saves independently");
+                "duplicate backs up its own changed saves independently (birth generation rotated to previous)");
             // Deleting the duplicate's last backup tombstones it like any other
             // profile — and removes the duplicate profile itself. Restore its
             // identical title folder afterwards (external recreation) so the
             // tombstone check below exercises exactly the deleted content.
             string copyTitleKeep = Path.Combine(root, "alphacopy-title-keep");
             FileUtil.CopyTree(Path.Combine(profiles, "AlphaCopy", id), copyTitleKeep, null, "keep");
-            m.DeleteBackup(m.ListBackups("AlphaCopy")[0]);
+            m.DeleteAllBackups("AlphaCopy");
             Check(m.GetProfile("AlphaCopy") == null,
-                "deleting the duplicate's last backup removes the duplicate profile too");
+                "deleting the duplicate's backups (latest + previous) removes the duplicate profile too");
             FileUtil.CopyTree(copyTitleKeep, Path.Combine(profiles, "AlphaCopy", id), null, "restore");
             BackupAttempt copyDeleted = m.AutoBackup("AlphaCopy", "auto sync", null);
             Check(copyDeleted.Backup == null && copyDeleted.Skipped &&
@@ -1747,8 +1754,12 @@ namespace SaveDeck
                   !m.ListBackups("Keeper").Exists(delegate(BackupInfo b) { return b.IsLatest; }),
                 "deleting latest keeps the profile while a before-restore safety copy remains");
             m.DeleteBackup(m.ListBackups("Keeper").Find(delegate(BackupInfo b) { return b.IsBeforeRestore; }));
+            Check(m.GetProfile("Keeper") != null &&
+                  m.ListBackups("Keeper").Count == 1 && m.ListBackups("Keeper")[0].IsPrevious,
+                "deleting latest and the safety copy keeps the profile while the previous generation remains");
+            m.DeleteBackup(m.ListBackups("Keeper")[0]);
             Check(m.GetProfile("Keeper") == null,
-                "deleting the safety copy too (the last backup) removes the profile");
+                "deleting the previous generation too (the last backup) removes the profile");
 
             Write(Path.Combine(profiles, "TempDel", id, "saves", "slot1", "save.dat"), "tempdel-save");
             BackupInfo tempB = m.BackupProfile("TempDel", "manual", null);
@@ -1793,6 +1804,146 @@ namespace SaveDeck
             Check(m.GetProfile("DupCopy") == null &&
                   !Directory.Exists(Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "DupCopy")),
                 "delete-all removes the duplicate profile and its cloud folder");
+
+            // --- Backup damage gate (v1.0.12 hardening): a suspicious automatic
+            // candidate is quarantined locally instead of replacing the good
+            // latest/previous, and the previous generation rotates into place
+            // only on a validated, changed promotion. ---
+            Console.WriteLine("Backup damage gate");
+            cfg.CloudEnabled = false; // fixtures only: no async mirror races
+            Write(Path.Combine(profiles, "GateKeep", id, "saves", "a", "save.dat"), "gate-a-v1");
+            Write(Path.Combine(profiles, "GateKeep", id, "saves", "b", "save.dat"), "gate-b-v1");
+            Write(Path.Combine(profiles, "GateKeep", id, "saves", "c", "save.dat"), "gate-c-v1");
+            Write(Path.Combine(profiles, "GateKeep", id, "saves", "d", "save.dat"), "gate-d-v1");
+            m.BackupProfile("GateKeep", "manual", null);
+            // Normal growth (a new save file) passes silently and rotates v1 to previous.
+            Write(Path.Combine(profiles, "GateKeep", id, "saves", "e", "save.dat"), "gate-e-v1");
+            BackupAttempt gateGrow = m.AutoBackup("GateKeep", "auto sync", null);
+            BackupInfo gatePrevV1 = SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.PreviousName);
+            Check(gateGrow.Backup != null && !gateGrow.Blocked &&
+                  SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.QuarantineName) == null &&
+                  gatePrevV1 != null &&
+                  File.ReadAllText(Path.Combine(gatePrevV1.Dir, "saves", "a", "save.dat")) == "gate-a-v1" &&
+                  !File.Exists(Path.Combine(gatePrevV1.Dir, "saves", "e", "save.dat")),
+                "normal save growth backs up silently and rotates the old latest to previous");
+            string gateGoodStamp = SaveBackups.Latest(cfg.BackupDir, "GateKeep").Stamp;
+            // Partial damage: two of five save files vanish -> blocked + quarantined,
+            // latest and previous untouched.
+            File.Delete(Path.Combine(profiles, "GateKeep", id, "saves", "b", "save.dat"));
+            File.Delete(Path.Combine(profiles, "GateKeep", id, "saves", "c", "save.dat"));
+            BackupAttempt gateBlocked = m.AutoBackup("GateKeep", "auto sync", null);
+            BackupInfo gateQuar = SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.QuarantineName);
+            Check(gateBlocked.Blocked && gateBlocked.Backup == null && gateBlocked.Quarantined != null &&
+                  gateBlocked.BlockReason.Contains("missing") &&
+                  SaveBackups.Latest(cfg.BackupDir, "GateKeep").Stamp == gateGoodStamp &&
+                  gateQuar != null &&
+                  gateQuar.Stamp == SaveBackups.Fingerprint(Path.Combine(profiles, "GateKeep", id)),
+                "partial save loss is blocked and quarantined instead of replacing latest");
+            // Same damaged state again: no re-capture loop (the quarantine stamp is remembered).
+            BackupAttempt gateAgain = m.AutoBackup("GateKeep", "auto sync", null);
+            Check(gateAgain.Backup == null && gateAgain.Skipped &&
+                  SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.QuarantineName).Stamp == gateQuar.Stamp &&
+                  SaveBackups.Latest(cfg.BackupDir, "GateKeep").Stamp == gateGoodStamp,
+                "the same rejected state is not re-quarantined on the next automatic pass");
+            // The quarantined candidate must never leave this PC.
+            string gateExtMirror = Path.Combine(root, "usb-gate", "SaveDeck Backups");
+            Directory.CreateDirectory(Path.Combine(gateExtMirror, "snapshots"));
+            string gateExtSaved = cfg.ExternalMirrorPath;
+            cfg.ExternalMirrorPath = gateExtMirror;
+            CloudSync.SyncExternalMirror(cfg, cfg.BackupDir, null);
+            bool gateExtClean = !Directory.Exists(Path.Combine(gateExtMirror, "snapshots", "GateKeep", SaveBackups.QuarantineName)) &&
+                                CloudSync.CountExternalSnapshots(cfg) == CloudSync.CountLocalSnapshots(cfg.BackupDir);
+            cfg.ExternalMirrorPath = gateExtSaved;
+            int gateQuarCopied = CloudSync.UploadSnapshotLocal(cfg, gateQuar, null);
+            Check(gateExtClean && gateQuarCopied == 0 &&
+                  !Directory.Exists(Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "GateKeep", SaveBackups.QuarantineName)),
+                "quarantined candidate never reaches the external mirror or the Drive folder");
+            // Restoring the good backup resolves the block.
+            m.RestoreBackup("GateKeep", SaveBackups.Latest(cfg.BackupDir, "GateKeep"), null);
+            Check(SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.QuarantineName) == null &&
+                  m.SuspiciousSaveChange("GateKeep").Length == 0 && !m.NeedsBackup("GateKeep"),
+                "restoring the good backup clears the quarantine block");
+            // A zeroed save file blocks too; a manual backup then promotes deliberately.
+            string gateStampBeforeZero = SaveBackups.Latest(cfg.BackupDir, "GateKeep").Stamp;
+            Write(Path.Combine(profiles, "GateKeep", id, "saves", "a", "save.dat"), "");
+            BackupAttempt gateZero = m.AutoBackup("GateKeep", "auto sync", null);
+            Check(gateZero.Blocked && gateZero.BlockReason.Contains("empty") &&
+                  SaveBackups.Latest(cfg.BackupDir, "GateKeep").Stamp == gateStampBeforeZero,
+                "a zeroed save file blocks the automatic backup");
+            BackupInfo gatePromoted = m.BackupProfile("GateKeep", "manual", null);
+            BackupInfo gatePrevPromoted = SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.PreviousName);
+            Check(gatePromoted.IsLatest &&
+                  SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.QuarantineName) == null &&
+                  gatePrevPromoted != null &&
+                  File.ReadAllText(Path.Combine(gatePrevPromoted.Dir, "saves", "a", "save.dat")) == "gate-a-v1",
+                "manual backup promotes the blocked state and rotates the good generation to previous");
+            // Same-content refresh must not rotate previous.
+            string gatePrevStamp = gatePrevPromoted.Stamp;
+            m.BackupProfile("GateKeep", "manual", null);
+            Check(SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.PreviousName).Stamp == gatePrevStamp,
+                "a same-content refresh does not rotate previous");
+            // Crash mid-rotation of previous: previous.__old with no previous is
+            // recovered by the next backup.
+            string gatePrevDir = Path.Combine(SaveBackups.SnapshotsRoot(cfg.BackupDir), "GateKeep", SaveBackups.PreviousName);
+            Directory.Move(gatePrevDir, gatePrevDir + ".__old");
+            m.BackupProfile("GateKeep", "manual", null);
+            BackupInfo gatePrevRecovered = SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.PreviousName);
+            Check(gatePrevRecovered != null && gatePrevRecovered.Stamp == gatePrevStamp &&
+                  Directory.Exists(gatePrevDir) && !Directory.Exists(gatePrevDir + ".__old"),
+                "an interrupted previous rotation is recovered by the next backup");
+            // Crash mid-swap of latest: latest.__old with no latest is recovered and
+            // then rotated into previous by the new capture (nothing lost).
+            BackupInfo gateLatestNow = SaveBackups.Latest(cfg.BackupDir, "GateKeep");
+            string gateLatestDir = gateLatestNow.Dir;
+            Directory.Move(gateLatestDir, gateLatestDir + ".__old");
+            Write(Path.Combine(profiles, "GateKeep", id, "saves", "a", "save.dat"), "gate-a-v2");
+            m.BackupProfile("GateKeep", "manual", null);
+            BackupInfo gatePrevFromRecovery = SaveBackups.Slot(cfg.BackupDir, "GateKeep", SaveBackups.PreviousName);
+            Check(gatePrevFromRecovery != null && gatePrevFromRecovery.Stamp == gateLatestNow.Stamp &&
+                  !Directory.Exists(gateLatestDir + ".__old") &&
+                  File.ReadAllText(Path.Combine(gatePrevFromRecovery.Dir, "saves", "a", "save.dat")) == "",
+                "an interrupted latest swap is recovered and the old latest rotates to previous");
+            // Byte-shrink gate on a large baseline; runner update aborts on it too.
+            for (int i = 0; i < 4; i++)
+                Write(Path.Combine(profiles, "GateShrink", id, "saves", "f" + i, "save.dat"), new string('s', 4096));
+            m.BackupProfile("GateShrink", "manual", null);
+            for (int i = 0; i < 4; i++)
+                Write(Path.Combine(profiles, "GateShrink", id, "saves", "f" + i, "save.dat"), new string('t', 4096));
+            BackupAttempt shrinkSame = m.AutoBackup("GateShrink", "auto sync", null);
+            Check(shrinkSame.Backup != null && !shrinkSame.Blocked,
+                "same-size save rewrites pass the gate silently");
+            for (int i = 0; i < 4; i++)
+                Write(Path.Combine(profiles, "GateShrink", id, "saves", "f" + i, "save.dat"), "tiny");
+            BackupAttempt shrinkBlocked = m.AutoBackup("GateShrink", "auto sync", null);
+            Check(shrinkBlocked.Blocked && shrinkBlocked.BlockReason.Contains("shrank"),
+                "a collapse of saved bytes blocks the automatic backup");
+            string gateShrinkLatestStamp = SaveBackups.Latest(cfg.BackupDir, "GateShrink").Stamp;
+            bool updateAborted = false;
+            try { m.SnapshotAllProfiles("pre-update", null); }
+            catch (IOException ex)
+            {
+                updateAborted = ex.Message.Contains("GateShrink") && ex.Message.Contains("look damaged");
+            }
+            Check(updateAborted &&
+                  SaveBackups.Latest(cfg.BackupDir, "GateShrink").Stamp == gateShrinkLatestStamp,
+                "the runner-update pre-snapshot aborts on suspicious saves before anything changes");
+            // Rename migrates previous too; deleting previous never orphans the profile.
+            Write(Path.Combine(profiles, "GateRename", id, "saves", "slot1", "save.dat"), "rename-v1");
+            m.BackupProfile("GateRename", "manual", null);
+            Write(Path.Combine(profiles, "GateRename", id, "saves", "slot1", "save.dat"), "rename-v2");
+            m.BackupProfile("GateRename", "manual", null);
+            m.RenameProfile("GateRename", "GateRenamed");
+            BackupInfo renamedPrev = SaveBackups.Slot(cfg.BackupDir, "GateRenamed", SaveBackups.PreviousName);
+            Check(renamedPrev != null && SaveBackups.Latest(cfg.BackupDir, "GateRenamed") != null &&
+                  m.ListBackups("GateRename").Count == 0 &&
+                  File.ReadAllText(Path.Combine(renamedPrev.Dir, "saves", "slot1", "save.dat")) == "rename-v1",
+                "rename migrates the previous generation alongside latest");
+            CloudSync.UploadSnapshotLocal(cfg, renamedPrev, null);
+            string renamedPrevMirror = Path.Combine(cfg.CloudDrivePath, "SaveDeck Backups", "GateRenamed", SaveBackups.PreviousName);
+            m.DeleteBackup(renamedPrev);
+            Check(!Directory.Exists(renamedPrevMirror) && m.GetProfile("GateRenamed") != null &&
+                  SaveBackups.Latest(cfg.BackupDir, "GateRenamed") != null,
+                "deleting previous removes its cloud copy but keeps the profile (latest remains)");
 
             // --- Rename onto a tombstoned name: the retained copy must survive in
             // every store (external mirror included), with no phantom cloud entry.

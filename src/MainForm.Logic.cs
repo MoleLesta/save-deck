@@ -47,7 +47,7 @@ namespace SaveDeck
 
             liveTimer = new Timer();
             liveTimer.Interval = 1500;
-            liveTimer.Tick += delegate { RefreshLiveState(); MaybeSyncBackups(); };
+            liveTimer.Tick += delegate { RefreshLiveState(); };
             liveTimer.Start();
         }
 
@@ -840,18 +840,6 @@ namespace SaveDeck
             savesPill.Width = 138;
             storagePill.Width = 196;
             LayoutHeader();
-        }
-
-        /// <summary>
-        /// Every ~30 seconds, when the game is not running, catch saves changed outside the app
-        /// and copy them to the isolated backup folder. Unchanged profiles are skipped.
-        /// </summary>
-        private void MaybeSyncBackups()
-        {
-            if (++syncTicks < 20) return;
-            syncTicks = 0;
-            if (!config.BackupsEnabled || launching || gameProcess != null) return;
-            SyncAllBackups("auto sync", true);
         }
 
         private void RefreshLiveState()

@@ -58,12 +58,27 @@ namespace SaveDeck
             get { return string.Equals(FolderName, SaveBackups.BeforeRestoreName, StringComparison.OrdinalIgnoreCase); }
         }
 
+        public bool IsPrevious
+        {
+            get { return string.Equals(FolderName, SaveBackups.PreviousName, StringComparison.OrdinalIgnoreCase); }
+        }
+
+        /// <summary>A suspicious automatic-backup candidate held aside locally. It is never
+        /// synced and never restored through the normal path; it exists only so the user can
+        /// inspect or deliberately promote it.</summary>
+        public bool IsQuarantine
+        {
+            get { return string.Equals(FolderName, SaveBackups.QuarantineName, StringComparison.OrdinalIgnoreCase); }
+        }
+
         /// <summary>Human title for the rolling snapshots; legacy timestamped ones keep their date.</summary>
         public string DisplayTitle
         {
             get
             {
                 if (IsLatest) return "Latest backup - updated " + CreatedText;
+                if (IsPrevious) return "Previous backup - updated " + CreatedText;
+                if (IsQuarantine) return "⚠ Quarantined backup (blocked) - " + CreatedText;
                 if (IsBeforeRestore) return "Safety copy (before restore) - " + CreatedText;
                 return CreatedText;
             }
@@ -114,6 +129,13 @@ namespace SaveDeck
         public bool Disabled;
         /// <summary>The profile has no usable saves to copy.</summary>
         public bool NoSave;
+        /// <summary>The automatic backup was blocked because the current saves look damaged
+        /// compared with the last good backup. Nothing was overwritten or synced.</summary>
+        public bool Blocked;
+        /// <summary>Why the backup was blocked (human-readable).</summary>
+        public string BlockReason = "";
+        /// <summary>The quarantined copy of the suspicious candidate (local only, never synced).</summary>
+        public BackupInfo Quarantined;
     }
 
     public static class SaveBackups
@@ -144,6 +166,14 @@ namespace SaveDeck
         /// <summary>The one rolling snapshot per profile, updated in place by every backup.
         /// Having a single snapshot keeps storage (local and cloud) from piling up.</summary>
         public const string LatestName = "latest";
+        /// <summary>The previous generation: when a validated new snapshot replaces "latest",
+        /// the displaced latest rotates here instead of being deleted, one click away in the
+        /// Backups tab. Only automatic/manual promotion of a CHANGED snapshot rotates.</summary>
+        public const string PreviousName = "previous";
+        /// <summary>Suspicious automatic-backup candidates are held here (local only, never
+        /// synced, never a restore source) until the user restores the good backup, promotes
+        /// the candidate manually, or discards it.</summary>
+        public const string QuarantineName = "quarantine";
         /// <summary>The single rolling safety copy taken before a restore replaces current saves.</summary>
         public const string BeforeRestoreName = "before-restore";
         /// <summary>Legacy timestamped snapshots are no longer kept; retained for callers that
@@ -153,7 +183,9 @@ namespace SaveDeck
         public static bool IsRollingName(string folder)
         {
             return string.Equals(folder, LatestName, StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(folder, BeforeRestoreName, StringComparison.OrdinalIgnoreCase);
+                   string.Equals(folder, PreviousName, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(folder, BeforeRestoreName, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(folder, QuarantineName, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>Documents\SaveDeck Save Backups, or LocalAppData when Documents is unavailable.</summary>
@@ -429,6 +461,8 @@ namespace SaveDeck
             Directory.CreateDirectory(profileRoot);
             PruneStalePartials(profileRoot);
             RecoverRolling(profileRoot, snapshotName);
+            if (string.Equals(snapshotName, LatestName, StringComparison.OrdinalIgnoreCase))
+                RecoverRolling(profileRoot, PreviousName);
 
             DateTime created = DateTime.Now;
             string final = Path.Combine(profileRoot, snapshotName);
@@ -501,6 +535,24 @@ namespace SaveDeck
                 // copy is held at .__old until the new one is in place, so a crash or a
                 // failed move can always put the previous snapshot back.
                 bool hadFinal = Directory.Exists(final);
+                bool isLatestSlot = string.Equals(snapshotName, LatestName,
+                    StringComparison.OrdinalIgnoreCase);
+                // Previous-generation rotation: a validated candidate whose content actually
+                // changed displaces the old "latest" into "previous" instead of deleting it,
+                // so the last good generation is always one restore away. A same-content
+                // refresh (format upgrade) rotates nothing and keeps the existing previous.
+                BackupInfo oldFinal = hadFinal ? Read(final) : null;
+                bool rotate = isLatestSlot && hadFinal && oldFinal != null &&
+                    oldFinal.Stamp.Length > 0 &&
+                    !string.Equals(oldFinal.Stamp, stamp, StringComparison.Ordinal);
+                string previousFinal = Path.Combine(profileRoot, PreviousName);
+                string previousDisplaced = previousFinal + ".__old";
+                bool hadPreviousSlot = rotate && Directory.Exists(previousFinal);
+                if (hadPreviousSlot)
+                {
+                    FileUtil.DeleteTreeSafe(previousDisplaced);
+                    Directory.Move(previousFinal, previousDisplaced);
+                }
                 if (hadFinal) Directory.Move(final, previous);
                 try
                 {
@@ -512,19 +564,44 @@ namespace SaveDeck
                     {
                         if (hadFinal && Directory.Exists(previous) && !Directory.Exists(final))
                             Directory.Move(previous, final);
+                        if (hadPreviousSlot && Directory.Exists(previousDisplaced) &&
+                            !Directory.Exists(previousFinal))
+                            Directory.Move(previousDisplaced, previousFinal);
                     }
                     catch { }
                     throw;
                 }
-                if (hadFinal)
+                if (rotate)
+                {
+                    bool rotated = false;
+                    try { Directory.Move(previous, previousFinal); rotated = true; }
+                    catch { }
+                    if (!rotated)
+                    {
+                        // The new latest is safely in place; fall back to the pre-rotation
+                        // behavior for the displaced copy and restore the old previous.
+                        try { FileUtil.DeleteTreeSafe(previous); } catch { }
+                        if (hadPreviousSlot && Directory.Exists(previousDisplaced) &&
+                            !Directory.Exists(previousFinal))
+                        {
+                            try { Directory.Move(previousDisplaced, previousFinal); } catch { }
+                        }
+                    }
+                    else if (Directory.Exists(previousDisplaced))
+                    {
+                        try { FileUtil.DeleteTreeSafe(previousDisplaced); } catch { }
+                    }
+                }
+                else if (hadFinal)
                 {
                     try { FileUtil.DeleteTreeSafe(previous); } catch { }
                 }
 
-                if (string.Equals(snapshotName, LatestName, StringComparison.OrdinalIgnoreCase))
+                if (isLatestSlot)
                 {
                     PruneLegacySnapshots(root, profile); // migration: collapse old timestamped snapshots
                     ClearDeleted(root, profile); // a fresh rolling backup exists again
+                    ClearQuarantine(root, profile); // a promoted latest resolves any block
                 }
                 return info;
             }
@@ -586,6 +663,7 @@ namespace SaveDeck
                 string profileRoot = ProfileRoot(root, profile);
                 if (!Directory.Exists(profileRoot)) return;
                 RecoverRolling(profileRoot, LatestName);
+                RecoverRolling(profileRoot, PreviousName);
 
                 List<BackupInfo> list = List(root, profile);
                 if (list.Count == 0) return;
@@ -595,7 +673,8 @@ namespace SaveDeck
                 foreach (BackupInfo info in list)
                 {
                     if (info.IsLatest) hasLatest = true;
-                    else if (!info.IsBeforeRestore && newestLegacy == null) newestLegacy = info;
+                    else if (!info.IsBeforeRestore && !info.IsPrevious && !info.IsQuarantine &&
+                             newestLegacy == null) newestLegacy = info;
                 }
 
                 // Deleted content must never be promoted back into existence: if the
@@ -606,7 +685,7 @@ namespace SaveDeck
                 {
                     foreach (BackupInfo info in list)
                     {
-                        if (info.IsBeforeRestore) continue;
+                        if (IsRollingName(info.FolderName)) continue;
                         if (!Directory.Exists(info.Dir)) continue;
                         if (!IsManagedSnapshot(root, info.Dir)) continue;
                         try { FileUtil.DeleteTreeSafe(info.Dir); } catch { }
@@ -989,8 +1068,88 @@ namespace SaveDeck
         private static int RollingRank(string folder)
         {
             if (string.Equals(folder, LatestName, StringComparison.OrdinalIgnoreCase)) return 0;
-            if (string.Equals(folder, BeforeRestoreName, StringComparison.OrdinalIgnoreCase)) return 1;
-            return 2;
+            if (string.Equals(folder, PreviousName, StringComparison.OrdinalIgnoreCase)) return 1;
+            if (string.Equals(folder, BeforeRestoreName, StringComparison.OrdinalIgnoreCase)) return 2;
+            if (string.Equals(folder, QuarantineName, StringComparison.OrdinalIgnoreCase)) return 3;
+            return 4;
+        }
+
+        /// <summary>The snapshot in one exact rolling slot ("previous", "quarantine", ...), or null.</summary>
+        public static BackupInfo Slot(string root, string profile, string snapshotName)
+        {
+            foreach (BackupInfo info in List(root, profile))
+            {
+                if (string.Equals(info.FolderName, snapshotName, StringComparison.OrdinalIgnoreCase))
+                    return info;
+            }
+            return null;
+        }
+
+        /// <summary>Discards the quarantined candidate, if any. Local only; nothing is synced.</summary>
+        public static void ClearQuarantine(string root, string profile)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(profile)) return;
+                string dir = Path.Combine(ProfileRoot(root, profile), QuarantineName);
+                if (Directory.Exists(dir)) FileUtil.DeleteTreeSafe(dir);
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Damage check for automatic backups: compares the saves/ inventory of the live
+        /// profile folder against a known-good snapshot. Returns "" when the change looks
+        /// like normal play, or a human-readable reason when save files from the good
+        /// snapshot have disappeared, saved data has collapsed, or a file was zeroed.
+        /// Thresholds are deliberately coarse (a quarter of the files/bytes) so normal
+        /// gameplay rewrites never trip it; blocking is non-destructive — the candidate is
+        /// quarantined and the user decides.
+        /// </summary>
+        public static string SuspiciousSaveChange(string baselineDir, string titleDir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(baselineDir) || !Directory.Exists(baselineDir) ||
+                    string.IsNullOrEmpty(titleDir) || !Directory.Exists(titleDir)) return "";
+
+                Dictionary<string, long> baseline = Inventory(baselineDir, false);
+                Dictionary<string, long> current = Inventory(titleDir, true);
+                int oldCount = 0, missing = 0, zeroed = 0;
+                long oldBytes = 0, newBytes = 0;
+                foreach (KeyValuePair<string, long> entry in baseline)
+                {
+                    if (!IsSavesPath(entry.Key)) continue;
+                    oldCount++;
+                    oldBytes += entry.Value;
+                    long now;
+                    if (!current.TryGetValue(entry.Key, out now)) missing++;
+                    else if (entry.Value > 0 && now == 0) zeroed++;
+                }
+                if (oldCount == 0) return "";
+                foreach (KeyValuePair<string, long> entry in current)
+                    if (IsSavesPath(entry.Key)) newBytes += entry.Value;
+
+                List<string> parts = new List<string>();
+                if (missing * 4 >= oldCount)
+                    parts.Add(missing + " of " + oldCount + " save files from the last good backup are missing");
+                // The byte-shrink rule needs a large enough baseline to judge: on a tiny
+                // save set a legitimate rewrite easily shrinks by a quarter, while the
+                // missing-file and zeroed rules above still catch real damage there.
+                if (oldBytes >= 8192 && newBytes * 4 < oldBytes * 3)
+                    parts.Add("saved data shrank from " + FileUtil.FormatBytes(oldBytes) +
+                              " to " + FileUtil.FormatBytes(newBytes));
+                if (zeroed > 0)
+                    parts.Add(zeroed + (zeroed == 1 ? " save file is" : " save files are") +
+                              " now empty (0 bytes)");
+                return string.Join("; ", parts.ToArray());
+            }
+            catch { return ""; }
+        }
+
+        private static bool IsSavesPath(string rel)
+        {
+            return rel != null && rel.StartsWith("saves\\", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>The rolling "latest" snapshot, or (before migration) the newest legacy one.</summary>
@@ -1026,10 +1185,11 @@ namespace SaveDeck
         }
 
         /// <summary>
-        /// Rolling retention: a profile keeps exactly one "latest" snapshot (plus the single
-        /// "before-restore" safety copy). Every legacy timestamped snapshot is removed, which
-        /// also collapses pre-upgrade backup folders on first use. The keep argument is
-        /// ignored now and remains only so existing call sites keep compiling.
+        /// Rolling retention: a profile keeps "latest" plus the previous generation and the
+        /// single "before-restore" safety copy (and a held quarantine candidate). Every legacy
+        /// timestamped snapshot is removed, which also collapses pre-upgrade backup folders
+        /// on first use. The keep argument is ignored now and remains only so existing call
+        /// sites keep compiling.
         /// </summary>
         public static int ApplyRetention(string root, string profile, int keep)
         {

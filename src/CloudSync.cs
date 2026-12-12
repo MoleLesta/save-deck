@@ -518,6 +518,9 @@ namespace SaveDeck
                 throw new CloudException("No Google Drive folder is connected.");
             if (info == null || string.IsNullOrEmpty(info.Dir) || !Directory.Exists(info.Dir))
                 throw new CloudException("The backup folder was not found.");
+            // Quarantined candidates are local evidence for a user decision, never a
+            // syncable backup: refuse here as well as at every enqueue/selection point.
+            if (info.IsQuarantine) return 0;
 
             string destSnap = Path.Combine(cfg.CloudDrivePath, RootFolderName,
                 SaveBackups.SafeName(info.Profile), Path.GetFileName(info.Dir.TrimEnd('\\')));
@@ -587,8 +590,9 @@ namespace SaveDeck
             catch { }
         }
 
-        /// <summary>Snapshots worth mirroring for one profile: the rolling "latest" (and the
-        /// "before-restore" safety copy when present); before migration, the newest legacy one.</summary>
+        /// <summary>Snapshots worth mirroring for one profile: the rolling "latest", the
+        /// "previous" generation and the "before-restore" safety copy when present (never a
+        /// quarantined candidate); before migration, the newest legacy one.</summary>
         private static List<BackupInfo> SelectSyncSnapshots(List<BackupInfo> all)
         {
             List<BackupInfo> selected = new List<BackupInfo>();
@@ -597,8 +601,8 @@ namespace SaveDeck
             {
                 foreach (BackupInfo info in all)
                 {
-                    if (info.IsLatest || info.IsBeforeRestore) selected.Add(info);
-                    else if (newestLegacy == null) newestLegacy = info;
+                    if (info.IsLatest || info.IsPrevious || info.IsBeforeRestore) selected.Add(info);
+                    else if (!info.IsQuarantine && newestLegacy == null) newestLegacy = info;
                 }
             }
             if (selected.Count == 0 && newestLegacy != null) selected.Add(newestLegacy);
@@ -1546,6 +1550,11 @@ namespace SaveDeck
 
         private static Dictionary<string, string> MapSnapshotDirs(string snapshotsRoot)
         {
+            return MapSnapshotDirs(snapshotsRoot, false);
+        }
+
+        private static Dictionary<string, string> MapSnapshotDirs(string snapshotsRoot, bool includeQuarantine)
+        {
             Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
@@ -1559,6 +1568,12 @@ namespace SaveDeck
                         string snap = Path.GetFileName(snapDir);
                         if (snap.StartsWith(".") || snap.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) ||
                             snap.EndsWith(".__old", StringComparison.OrdinalIgnoreCase)) continue;
+                        // Quarantined candidates never sync: excluded from the local map so
+                        // they are never copied; the mirror map includes them so a stray
+                        // mirror copy is reconciled away as mirror-only.
+                        if (!includeQuarantine &&
+                            string.Equals(snap, SaveBackups.QuarantineName, StringComparison.OrdinalIgnoreCase))
+                            continue;
                         map[profile + "\\" + snap] = snapDir;
                     }
                 }
@@ -1607,7 +1622,7 @@ namespace SaveDeck
             Directory.CreateDirectory(mirrorSnapshots);
 
             Dictionary<string, string> local = MapSnapshotDirs(SaveBackups.SnapshotsRoot(backupRoot));
-            Dictionary<string, string> existing = MapSnapshotDirs(mirrorSnapshots);
+            Dictionary<string, string> existing = MapSnapshotDirs(mirrorSnapshots, true);
 
             ExternalSyncResult result = new ExternalSyncResult();
             result.Total = local.Count;

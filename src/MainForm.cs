@@ -104,7 +104,6 @@ namespace SaveDeck
 
         private LiveStatusBar statusBar;
         private Timer liveTimer;
-        private int syncTicks;
 
         private Panel runnerRow;
         private ModernTextBox runnerBox;

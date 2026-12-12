@@ -394,6 +394,9 @@ namespace SaveDeck
             public List<BackupInfo> CloudBackups = new List<BackupInfo>();
             /// <summary>Cloud snapshots with no local copy yet — restorable by downloading first.</summary>
             public List<BackupInfo> CloudOnlyBackups = new List<BackupInfo>();
+            /// <summary>The quarantined suspicious candidate, kept out of Backups so counts and
+            /// cloud tallies stay about real backups; shown as its own blocked row.</summary>
+            public BackupInfo Quarantine;
             /// <summary>How many snapshots are confirmed in the Drive folder mirror (-1 = not checkable).</summary>
             public int Uploaded = -1;
 
@@ -593,6 +596,14 @@ namespace SaveDeck
                 }
                 try { st.Backups = manager.ListBackups(name); } catch { st.Backups = new List<BackupInfo>(); }
                 if (st.Backups == null) st.Backups = new List<BackupInfo>();
+                for (int i = st.Backups.Count - 1; i >= 0; i--)
+                {
+                    if (st.Backups[i].IsQuarantine)
+                    {
+                        st.Quarantine = st.Backups[i];
+                        st.Backups.RemoveAt(i);
+                    }
+                }
 
                 List<BackupInfo> mine;
                 if (!cloudByProfile.TryGetValue(name, out mine))
@@ -615,7 +626,8 @@ namespace SaveDeck
                         if (BackupInCloud(b, name)) st.Uploaded++;
                 }
                 // Drop names that turned out to be empty shells (no profile, no snapshots anywhere).
-                if (!st.Exists && st.Backups.Count == 0 && st.CloudBackups.Count == 0) continue;
+                if (!st.Exists && st.Backups.Count == 0 && st.CloudBackups.Count == 0 &&
+                    st.Quarantine == null) continue;
                 result.Add(st);
             }
             return result;
@@ -663,11 +675,13 @@ namespace SaveDeck
             if (st == null) return all;
             all.AddRange(st.Backups);
             all.AddRange(st.CloudOnlyBackups);
+            if (st.Quarantine != null) all.Add(st.Quarantine);
             all.Sort(delegate(BackupInfo a, BackupInfo b)
             {
-                // Rolling snapshots first: latest, then the safety copy, then legacy/cloud-only.
-                int rankA = a.IsLatest ? 0 : (a.IsBeforeRestore ? 1 : 2);
-                int rankB = b.IsLatest ? 0 : (b.IsBeforeRestore ? 1 : 2);
+                // Rolling snapshots first: latest, the blocked candidate, previous, the
+                // safety copy, then legacy/cloud-only.
+                int rankA = a.IsLatest ? 0 : (a.IsQuarantine ? 1 : (a.IsPrevious ? 2 : (a.IsBeforeRestore ? 3 : 4)));
+                int rankB = b.IsLatest ? 0 : (b.IsQuarantine ? 1 : (b.IsPrevious ? 2 : (b.IsBeforeRestore ? 3 : 4)));
                 if (rankA != rankB) return rankA.CompareTo(rankB);
                 int byCreated = b.Created.CompareTo(a.Created);
                 if (byCreated != 0) return byCreated;
@@ -1256,6 +1270,11 @@ namespace SaveDeck
             else if (st.Backups.Count == 0 && st.CloudBackups.Count > 0)
             { row.Chip = "Cloud: ✓ " + st.CloudBackups.Count + " in Drive"; row.ChipKind = 1; }
             else { row.Chip = "Cloud: ✓ signed in"; row.ChipKind = 1; }
+            if (st.Quarantine != null)
+            {
+                row.Sub += "  ·  ⚠ automatic backup blocked";
+                row.LocalKind = 2;
+            }
             row.LocalTextW = TextRenderer.MeasureText(row.Sub, Theme.Small, new Size(600, 16), TextFormatFlags.NoPadding).Width;
             return row;
         }
@@ -1267,7 +1286,12 @@ namespace SaveDeck
             row.Backup = b;
             row.Title = b.DisplayTitle;
             row.Sub = b.SizeText + " • " + b.Files + (b.Files == 1 ? " file" : " files");
-            if (b.CloudOnly) { row.Chip = "CLOUD ONLY"; row.ChipKind = 1; }
+            if (b.IsQuarantine)
+            {
+                row.Sub += " • held on this PC only, not synced";
+                row.Chip = "⚠ BLOCKED"; row.ChipKind = 2;
+            }
+            else if (b.CloudOnly) { row.Chip = "CLOUD ONLY"; row.ChipKind = 1; }
             else if (CloudFolderMode())
             {
                 if (BackupInCloud(b, st != null ? st.Name : b.Profile)) { row.Chip = "CLOUD ✓"; row.ChipKind = 1; }
@@ -1293,7 +1317,9 @@ namespace SaveDeck
             if (row.Backup != null)
             {
                 string text = (row.Status != null ? "\"" + row.Status.Name + "\" · " : "") + row.Backup.Summary;
-                if (row.Backup.CloudOnly)
+                if (row.Backup.IsQuarantine)
+                    text += " · ⚠ blocked: this copy of the current saves was NOT allowed to replace the last good backup, and is not synced anywhere. Restore Latest to discard it, press Back up now to promote it anyway, or Delete backup to discard it.";
+                else if (row.Backup.CloudOnly)
                     text += " · in Google Drive only — Restore downloads it first";
                 else if (CloudFolderMode())
                     text += BackupInCloud(row.Backup, row.Status != null ? row.Status.Name : row.Backup.Profile)
@@ -1576,6 +1602,23 @@ namespace SaveDeck
             if (detailTitle == null || detailInfo == null) return;
             BackupInfo b = SelectedBackup();
             ProfileStatus st = SelectedProfileStatus();
+            if (b != null && b.IsQuarantine)
+            {
+                detailTitle.Text = b.DisplayTitle;
+                string suspect = "";
+                try { suspect = manager.SuspiciousSaveChange(profileName); } catch { }
+                detailInfo.Text = "\"" + profileName + "\"\r\n\r\n" +
+                                  "An automatic backup was blocked because the current saves look " +
+                                  "damaged compared with the last good backup" +
+                                  (suspect.Length > 0 ? ":\r\n" + suspect + "." : ".") +
+                                  "\r\n\r\nYour good Latest and Previous backups are unchanged, " +
+                                  "and this copy was not synced to Google Drive or the external drive." +
+                                  "\r\n\r\nChoose:\r\n" +
+                                  "• Restore the Latest (or Previous) backup to discard this state.\r\n" +
+                                  "• Press Back up now to promote this state anyway (you will be asked to confirm).\r\n" +
+                                  "• Press Delete backup to discard this quarantined copy.";
+                return;
+            }
             if (b != null)
             {
                 detailTitle.Text = b.DisplayTitle;
@@ -1611,7 +1654,13 @@ namespace SaveDeck
                 string profileLine = st.Exists
                     ? (st.IsActive ? "This is the active profile." : "Profile exists on this PC.")
                     : "This profile was deleted. Restoring any backup below recreates it.";
-                detailInfo.Text = "Local status\r\n" + localLine +
+                string blockedLine = st.Quarantine != null
+                    ? "⚠ Automatic backup blocked: the current saves look damaged compared " +
+                      "with the last good backup. The quarantined copy is listed below — " +
+                      "restore Latest/Previous to discard it, press Back up now to promote " +
+                      "it anyway, or Delete backup on the quarantined entry to discard it.\r\n\r\n"
+                    : "";
+                detailInfo.Text = blockedLine + "Local status\r\n" + localLine +
                                   "\r\n\r\nCloud status\r\n" + cloudLine +
                                   "\r\n\r\n" + profileLine;
                 return;
@@ -1629,7 +1678,8 @@ namespace SaveDeck
             bool cloudOnlySelected = selectedBackup != null && selectedBackup.CloudOnly;
             bool has = selectedBackup != null && !running;
             backupButton.Enabled = !running && exists;
-            restoreButton.Enabled = has;
+            // A quarantined candidate is never a restore source.
+            restoreButton.Enabled = has && !selectedBackup.IsQuarantine;
             // Delete removes local AND cloud copies. It is available for a snapshot
             // (local or cloud-only) and for a whole profile row (all of its backups).
             ProfileStatus selectedStatus = SelectedProfileStatus();
@@ -1637,7 +1687,8 @@ namespace SaveDeck
             bool isProfileRow = selectedRow != null && selectedRow.Backup == null &&
                                 selectedStatus != null && !selectedRow.IsPlaceholder;
             bool hasProfileBackups = isProfileRow &&
-                (selectedStatus.Backups.Count + selectedStatus.CloudOnlyBackups.Count) > 0;
+                (selectedStatus.Backups.Count + selectedStatus.CloudOnlyBackups.Count +
+                 (selectedStatus.Quarantine != null ? 1 : 0)) > 0;
             deleteButton.Enabled = !running && (has || hasProfileBackups);
             if (tips != null && deleteButton != null)
             {
@@ -1710,6 +1761,25 @@ namespace SaveDeck
                 return;
             }
 
+            string suspect = "";
+            try { suspect = manager.SuspiciousSaveChange(profileName); } catch { }
+            if (suspect.Length > 0)
+            {
+                if (MessageBox.Show(UiOwner,
+                        "The current saves of \"" + profileName + "\" look damaged compared " +
+                        "with the last good backup:\n\n" + suspect + ".\n\n" +
+                        "Automatic backups are blocked and your good backups are unchanged. " +
+                        "Backing up now will replace the good backup with this state " +
+                        "(the current good one moves to Previous).\n\nBack up anyway?",
+                        "Suspicious saves", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    SetStatus("Backup left unchanged — restore the good backup, or press " +
+                              "Back up now again to promote this state.", Theme.Amber);
+                    return;
+                }
+            }
+
             SetStatus("Backing up \"" + profileName + "\"...", Theme.Cyan);
             Exception error;
             BackupInfo info = ProgressDialog.Run<BackupInfo>(UiOwner, "Backing up saves",
@@ -1736,6 +1806,16 @@ namespace SaveDeck
         {
             BackupInfo backup = SelectedBackup();
             if (backup == null) return;
+            if (backup.IsQuarantine)
+            {
+                MessageBox.Show(UiOwner,
+                    "This quarantined copy cannot be restored — it is a suspicious copy of " +
+                    "the current saves that was blocked from replacing your good backup.\n\n" +
+                    "Restore the Latest or Previous backup to discard this state, press " +
+                    "Back up now to promote it anyway, or Delete backup to discard it.",
+                    "Quarantined backup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             if (ProcessUtil.GameIsRunning())
             {
                 MessageBox.Show(UiOwner, "Close the game before restoring a backup.", "Save backups",
@@ -1937,7 +2017,7 @@ namespace SaveDeck
             string body;
             if (profileScope)
             {
-                int localCount = st.Backups.Count;
+                int localCount = st.Backups.Count + (st.Quarantine != null ? 1 : 0);
                 int cloudOnlyCount = st.CloudOnlyBackups.Count;
                 int cloudCount = st.CloudBackups != null ? st.CloudBackups.Count : 0;
                 if (localCount + cloudOnlyCount == 0) return;
