@@ -463,13 +463,17 @@ namespace SaveDeck
                 ? "the runner was installed"
                 : scan.Cutoff.ToString("yyyy-MM-dd HH:mm");
             string body = "Permanently delete stale runner cache?\n\n" +
-                "Files: " + scan.StaleCount + " (" + FileUtil.FormatBytes(scan.StaleBytes) + ")\n" +
-                "Only files under cache\\pipelines and cache\\shaders that have not been " +
-                "touched since " + version + " was installed (" + when + ").\n\n" +
-                "Untouched: your saves (data\\), the dstorage asset cache, images, " +
-                "and the live cache indexes.\n" +
-                "If a deleted entry is still needed, the runner rebuilds it on demand - " +
-                "expect some hitches while it recompiles.\n\nThis cannot be undone.";
+                "Files: " + scan.StaleCount.ToString("N0") + " (" + FileUtil.FormatBytes(scan.StaleBytes) + ")\n" +
+                "Runner " + version + " was installed " + when + ". Only cache files " +
+                "untouched since then are listed - leftovers from the previous runner version.\n\n" +
+                "Only these two folders are affected:\n" +
+                CacheCare.CacheDirFor(manager.RunnerDir) + "\\pipelines\\\n" +
+                CacheCare.CacheDirFor(manager.RunnerDir) + "\\shaders\\\n\n" +
+                "Never touched: your saves, profiles and backups - they live in " +
+                "data\\ and profiles\\, which are not in this list. Also untouched: " +
+                "dstorage, images and the live cache indexes.\n" +
+                "If a deleted entry is still needed, the runner rebuilds it on demand.\n\n" +
+                "This cannot be undone.";
 
             if (!CodeConfirmDialog.Show(this, "Clean stale cache", body, "Clean cache")) return;
             if (ProcessUtil.GameIsRunning())

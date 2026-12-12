@@ -2136,7 +2136,9 @@ namespace SaveDeck
                 BackColor = Theme.Bg;
                 ForeColor = Theme.Text;
                 Font = Theme.Body;
-                ClientSize = new Size(480, 348);
+                // Same generous geometry as CodeConfirmDialog: warning text
+                // must never clip mid-sentence at large display scaling.
+                ClientSize = new Size(520, 424);
                 DoubleBuffered = true;
 
                 Label title = new Label();
@@ -2144,14 +2146,14 @@ namespace SaveDeck
                 title.Font = Theme.H2;
                 title.ForeColor = Theme.Red;
                 title.BackColor = Color.Transparent;
-                title.SetBounds(24, 18, 432, 28);
+                title.SetBounds(24, 18, 472, 28);
                 Controls.Add(title);
 
                 Label body = new Label();
                 body.Font = Theme.Small;
                 body.ForeColor = Theme.Muted;
                 body.BackColor = Color.Transparent;
-                body.SetBounds(24, 52, 432, 118);
+                body.SetBounds(24, 52, 472, 196);
                 body.Text = bodyText;
                 Controls.Add(body);
 
@@ -2160,7 +2162,7 @@ namespace SaveDeck
                 prompt.Font = Theme.SmallBold;
                 prompt.ForeColor = Theme.Text;
                 prompt.BackColor = Color.Transparent;
-                prompt.SetBounds(24, 182, 432, 18);
+                prompt.SetBounds(24, 256, 472, 18);
                 Controls.Add(prompt);
 
                 Label codeLabel = new Label();
@@ -2168,7 +2170,7 @@ namespace SaveDeck
                 codeLabel.Font = new Font("Consolas", 20f, FontStyle.Bold, GraphicsUnit.Point);
                 codeLabel.ForeColor = Theme.Cyan;
                 codeLabel.BackColor = Color.Transparent;
-                codeLabel.SetBounds(24, 202, 432, 32);
+                codeLabel.SetBounds(24, 278, 472, 32);
                 Controls.Add(codeLabel);
 
                 TextBox entry = new TextBox();
@@ -2176,7 +2178,7 @@ namespace SaveDeck
                 entry.BackColor = Theme.CardAlt;
                 entry.ForeColor = Theme.Text;
                 entry.BorderStyle = BorderStyle.FixedSingle;
-                entry.SetBounds(24, 240, 200, 32);
+                entry.SetBounds(24, 318, 220, 32);
                 Controls.Add(entry);
 
                 ModernButton deleteButton = new ModernButton();
@@ -2184,7 +2186,7 @@ namespace SaveDeck
                 deleteButton.Kind = ButtonKind.Danger;
                 deleteButton.Accent = Theme.Red;
                 deleteButton.Font = Theme.SmallBold;
-                deleteButton.SetBounds(24, 288, 208, 44);
+                deleteButton.SetBounds(24, 364, 228, 44);
                 deleteButton.Enabled = false;
                 deleteButton.Click += delegate { confirmed = true; Close(); };
                 Controls.Add(deleteButton);
@@ -2194,7 +2196,7 @@ namespace SaveDeck
                 cancelButton.Kind = ButtonKind.Secondary;
                 cancelButton.Accent = Theme.Muted;
                 cancelButton.Font = Theme.SmallBold;
-                cancelButton.SetBounds(248, 288, 208, 44);
+                cancelButton.SetBounds(268, 364, 228, 44);
                 cancelButton.Click += delegate { confirmed = false; Close(); };
                 Controls.Add(cancelButton);
 

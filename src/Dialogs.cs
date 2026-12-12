@@ -155,7 +155,9 @@ namespace SaveDeck
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = Theme.Body;
-            ClientSize = new Size(480, 348);
+            // Generous height: the body text must never clip mid-sentence at
+            // large display scaling - a cut-off warning reads as a threat.
+            ClientSize = new Size(520, 424);
             DoubleBuffered = true;
 
             Label heading = new Label();
@@ -163,14 +165,14 @@ namespace SaveDeck
             heading.Font = Theme.H2;
             heading.ForeColor = Theme.Amber;
             heading.BackColor = Color.Transparent;
-            heading.SetBounds(24, 18, 432, 28);
+            heading.SetBounds(24, 18, 472, 28);
             Controls.Add(heading);
 
             Label body = new Label();
             body.Font = Theme.Small;
             body.ForeColor = Theme.Muted;
             body.BackColor = Color.Transparent;
-            body.SetBounds(24, 52, 432, 118);
+            body.SetBounds(24, 52, 472, 196);
             body.Text = bodyText;
             Controls.Add(body);
 
@@ -179,7 +181,7 @@ namespace SaveDeck
             prompt.Font = Theme.SmallBold;
             prompt.ForeColor = Theme.Text;
             prompt.BackColor = Color.Transparent;
-            prompt.SetBounds(24, 182, 432, 18);
+            prompt.SetBounds(24, 256, 472, 18);
             Controls.Add(prompt);
 
             Label codeLabel = new Label();
@@ -187,7 +189,7 @@ namespace SaveDeck
             codeLabel.Font = new Font("Consolas", 20f, FontStyle.Bold, GraphicsUnit.Point);
             codeLabel.ForeColor = Theme.Cyan;
             codeLabel.BackColor = Color.Transparent;
-            codeLabel.SetBounds(24, 202, 432, 32);
+            codeLabel.SetBounds(24, 278, 472, 32);
             Controls.Add(codeLabel);
 
             TextBox entry = new TextBox();
@@ -195,7 +197,7 @@ namespace SaveDeck
             entry.BackColor = Theme.CardAlt;
             entry.ForeColor = Theme.Text;
             entry.BorderStyle = BorderStyle.FixedSingle;
-            entry.SetBounds(24, 240, 200, 32);
+            entry.SetBounds(24, 318, 220, 32);
             Controls.Add(entry);
 
             ModernButton confirmButton = new ModernButton();
@@ -203,7 +205,7 @@ namespace SaveDeck
             confirmButton.Kind = ButtonKind.Danger;
             confirmButton.Accent = Theme.Amber;
             confirmButton.Font = Theme.SmallBold;
-            confirmButton.SetBounds(24, 288, 208, 44);
+            confirmButton.SetBounds(24, 364, 228, 44);
             confirmButton.Enabled = false;
             confirmButton.Click += delegate { confirmed = true; Close(); };
             Controls.Add(confirmButton);
@@ -213,7 +215,7 @@ namespace SaveDeck
             cancelButton.Kind = ButtonKind.Secondary;
             cancelButton.Accent = Theme.Muted;
             cancelButton.Font = Theme.SmallBold;
-            cancelButton.SetBounds(248, 288, 208, 44);
+            cancelButton.SetBounds(268, 364, 228, 44);
             cancelButton.Click += delegate { confirmed = false; Close(); };
             Controls.Add(cancelButton);
 
