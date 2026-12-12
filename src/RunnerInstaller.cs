@@ -134,7 +134,7 @@ namespace SaveDeck
             // (the staging area is pure scratch, and a consistent runner makes
             // the old-bin/old-files leftovers redundant — an inconsistent one
             // is restored from them before proceeding).
-            RecoverInterruptedTemps(runnerDir, report);
+            RecoverInterruptedTemps(runnerDir, report, packageRoot);
 
             string packagedVersion = RunnerUpdates.Detect(packageRoot).Version;
             if (expectedVersion.Length > 0 &&
@@ -312,12 +312,17 @@ namespace SaveDeck
 
         /// <summary>
         /// Recovers from temp folders an interrupted previous install left behind.
-        /// Staging areas are scratch and always removed. When the runner itself is
-        /// consistent (verified executable), old-bin/old-files leftovers are stale
-        /// and removed; when it is not, the pre-swap bin and root files are first
-        /// restored from them. Throws only when the runner stays inconsistent.
+        /// Staging areas are scratch and always removed — except the staging area
+        /// holding the package being installed right now (keepDir): Install puts
+        /// its extraction folder inside the runner folder, so an earlier cleanup
+        /// that deleted every .cnf-staging-* folder destroyed the live package.
+        /// When the runner itself is consistent (verified executable), old-bin/
+        /// old-files leftovers are stale and removed; when it is not, the pre-swap
+        /// bin and root files are first restored from them. Throws only when the
+        /// runner stays inconsistent.
         /// </summary>
-        private static void RecoverInterruptedTemps(string runnerDir, Action<string> report)
+        private static void RecoverInterruptedTemps(string runnerDir, Action<string> report,
+            string keepDir)
         {
             List<string> staging = TempDirs(runnerDir, ".cnf-staging-");
             List<string> oldBins = TempDirs(runnerDir, ".cnf-old-bin-");
@@ -325,7 +330,25 @@ namespace SaveDeck
             if (staging.Count == 0 && oldBins.Count == 0 && oldFiles.Count == 0) return;
 
             report("Cleaning up after an interrupted previous update...");
-            foreach (string dir in staging) TryDeleteDir(dir);
+            string keepFull = "";
+            try
+            {
+                if (!string.IsNullOrEmpty(keepDir))
+                    keepFull = Path.GetFullPath(keepDir).TrimEnd('\\') + "\\";
+            }
+            catch { }
+            foreach (string dir in staging)
+            {
+                try
+                {
+                    string dirFull = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+                    if (keepFull.Length > 0 &&
+                        keepFull.StartsWith(dirFull, StringComparison.OrdinalIgnoreCase))
+                        continue; // the active install's own staging area
+                }
+                catch { }
+                TryDeleteDir(dir);
+            }
 
             if (RunnerConsistent(runnerDir))
             {

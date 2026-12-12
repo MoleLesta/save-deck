@@ -709,6 +709,35 @@ namespace SaveDeck
             Check(refusedBroken && !Directory.Exists(brokenStaging),
                 "unrecoverable inconsistent runner is refused after staging cleanup");
 
+            // The live install extracts its package into a .cnf-staging folder
+            // INSIDE the runner folder; recovery must never delete that active
+            // staging area (it deleted the live package's BUILD.txt, making the
+            // package report no version), while stale staging is still cleaned.
+            string liveRunner = Path.Combine(root, "runner-live-staging");
+            string liveOldExe = Path.Combine(liveRunner, "bin", "larp.exe");
+            Write(liveOldExe, "live-old-exe");
+            Write(Path.Combine(liveRunner, "BUILD.txt"),
+                "LARP v1.0.0 (FULL - Windows NVIDIA (main))\n" +
+                "larp.exe SHA-256: " + FileUtil.Sha256(liveOldExe) + "\n");
+            string liveStaging = Path.Combine(liveRunner,
+                ".cnf-staging-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+            string livePackage = Path.Combine(liveStaging, "extract", "Larp");
+            string liveNewExe = Path.Combine(livePackage, "bin", "larp.exe");
+            Write(liveNewExe, "live-new-exe");
+            Write(Path.Combine(livePackage, "BUILD.txt"),
+                "LarpCity v9.9.9 - Windows NVIDIA (UPDATE)\n" +
+                "larp.exe SHA-256: " + FileUtil.Sha256(liveNewExe) + "\n");
+            Write(Path.Combine(livePackage, "series-x.cmd"), "live-new-series");
+            string deadStaging = Path.Combine(liveRunner,
+                ".cnf-staging-cccccccccccccccccccccccccccccccc");
+            Write(Path.Combine(deadStaging, "junk.txt"), "junk");
+            RunnerInstallResult liveResult = RunnerInstaller.InstallFromPackage(
+                liveRunner, livePackage, "9.9.9", "1.0.0", null, backupBase);
+            Check(liveResult.Ok &&
+                  File.ReadAllText(liveOldExe) == "live-new-exe" &&
+                  Directory.Exists(liveStaging) && !Directory.Exists(deadStaging),
+                "recovery preserves the active staging folder while cleaning stale ones");
+
             Console.WriteLine("Display modes, overlays and launch configuration");
             Check(Manager.NormalizeDisplayMode("windowed") == "windowed", "windowed display mode kept");
             Check(Manager.NormalizeDisplayMode("fullscreen") == "fullscreen", "fullscreen display mode kept");
