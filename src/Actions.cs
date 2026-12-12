@@ -54,11 +54,13 @@ namespace SaveDeck
             config.RunnerDir = dir;
             config.ActiveProfile = "";
             manager = new Manager(config);
+            cacheScan = null;
             SyncControlsFromConfig();
             RefreshRunnerInfo();
             RefreshProfiles(null);
             SaveConfig();
             CheckRunnerUpdates();
+            RefreshCacheScan(true);
 
             if (!manager.IsReady)
                 MessageBox.Show(this,

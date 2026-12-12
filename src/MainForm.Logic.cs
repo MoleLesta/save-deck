@@ -40,6 +40,18 @@ namespace SaveDeck
             displaySeg.SelectionChanged += DisplayChanged;
             frameGenSeg.SelectionChanged += FrameGenChanged;
             repairComponentsButton.Click += RepairRunnerComponents;
+            cleanCacheButton.Click += delegate { CleanCacheClicked(); };
+            refreshCacheButton.Click += delegate { RefreshCacheScan(true); };
+            openCacheButton.Click += delegate { OpenCacheFolder(); };
+            if (launchTip != null)
+            {
+                launchTip.SetToolTip(cleanCacheButton,
+                    "Delete cache files the current runner has not touched since it was installed.\n" +
+                    "Only pipelines/shaders entries from previous runner versions are removed;\n" +
+                    "anything still needed is rebuilt by the runner on demand.");
+                launchTip.SetToolTip(refreshCacheButton, "Measure the runner cache again");
+                launchTip.SetToolTip(openCacheButton, "Open the runner cache folder in Explorer");
+            }
             fpsCapSelect.SelectionChanged += FpsCapChanged;
             fpsToggle.CheckedChanged += FpsOverlayChanged;
             mapMouseToggle.CheckedChanged += MapMouseChanged;
@@ -228,6 +240,280 @@ namespace SaveDeck
                 " (" + (result != null ? result.FilesCopied : 0) + " files).",
                 Theme.Green, false);
             UpdateFrameGenUi();
+        }
+
+        // ---- Runner cache card ----
+
+        private void RefreshCacheScan()
+        {
+            RefreshCacheScan(false);
+        }
+
+        /// <summary>Background cache measurement (the folder can hold ~200k files, so
+        /// this never runs on the UI thread). A scan younger than 20 seconds is
+        /// reused unless forced; a request made mid-scan is queued for one
+        /// follow-up pass so a runner-folder change is never lost.</summary>
+        private void RefreshCacheScan(bool force)
+        {
+            RefreshCacheScan(force, false);
+        }
+
+        private void RefreshCacheScan(bool force, bool promptAfterUpdate)
+        {
+            if (cacheGroup == null) return;
+            if (promptAfterUpdate) cachePromptAfterUpdate = true;
+            if (cacheScanBusy)
+            {
+                cacheRescanPending = true;
+                return;
+            }
+            if (!force && cacheScan != null && cacheScannedAt != DateTime.MinValue &&
+                (DateTime.Now - cacheScannedAt).TotalSeconds < 20)
+                return;
+            if (!manager.IsReady)
+            {
+                cacheScan = null;
+                UpdateCacheUi(null);
+                return;
+            }
+
+            cacheScanBusy = true;
+            int token = ++cacheToken;
+            string runnerDir = manager.RunnerDir;
+            if (cacheBreakdownLabel != null)
+                cacheBreakdownLabel.Text = "Measuring the runner cache...";
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                CacheScan scan = null;
+                try { scan = CacheCare.Scan(runnerDir, DateTime.MinValue); }
+                catch { scan = null; }
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        if (token != cacheToken) return;
+                        cacheScanBusy = false;
+                        cacheScan = scan;
+                        cacheScannedAt = DateTime.Now;
+                        UpdateCacheUi(scan);
+                        if (cacheRescanPending)
+                        {
+                            cacheRescanPending = false;
+                            RefreshCacheScan(true);
+                            return;
+                        }
+                        if (cacheCleanPending)
+                        {
+                            cacheCleanPending = false;
+                            ShowCleanCachePreview();
+                            return;
+                        }
+                        if (cachePromptAfterUpdate)
+                        {
+                            cachePromptAfterUpdate = false;
+                            if (scan != null && scan.StaleCount > 0)
+                                SetStatus("Runner cache: " + FileUtil.FormatBytes(scan.StaleBytes) +
+                                    " from the previous runner version is now stale. " +
+                                    "Open the Launch tab to clean it.", Theme.Amber, false);
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void UpdateCacheUi(CacheScan scan)
+        {
+            if (cacheGroup == null) return;
+            bool running = lastGameRunning || launching;
+            bool busy = cacheScanBusy;
+            if (refreshCacheButton != null) refreshCacheButton.Enabled = !busy;
+
+            if (scan == null || !scan.Exists)
+            {
+                if (cacheTotalPill != null)
+                    cacheTotalPill.SetState("CACHE -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
+                if (cacheBreakdownLabel != null)
+                    cacheBreakdownLabel.Text = cacheScanBusy
+                        ? "Measuring the runner cache..."
+                        : "No cache folder found under the runner folder.";
+                if (cacheStaleLabel != null) cacheStaleLabel.Text = "";
+                if (cacheFreeLabel != null) cacheFreeLabel.Text = "";
+                if (cleanCacheButton != null) cleanCacheButton.Visible = false;
+                if (openCacheButton != null) openCacheButton.Enabled = !busy;
+                return;
+            }
+
+            const long lowFree = 10L * 1024 * 1024 * 1024;
+            const long criticalFree = 5L * 1024 * 1024 * 1024;
+            bool lowDisk = scan.DriveFreeBytes >= 0 && scan.DriveFreeBytes < lowFree;
+            bool criticalDisk = scan.DriveFreeBytes >= 0 && scan.DriveFreeBytes < criticalFree;
+
+            if (cacheTotalPill != null)
+            {
+                if (criticalDisk)
+                    cacheTotalPill.SetState("CACHE " + FileUtil.FormatBytes(scan.TotalBytes),
+                        Theme.Red, Theme.Tint(Theme.Red, 22), Theme.Red);
+                else if (lowDisk)
+                    cacheTotalPill.SetState("CACHE " + FileUtil.FormatBytes(scan.TotalBytes),
+                        Theme.Amber, Theme.Tint(Theme.Amber, 22), Theme.Amber);
+                else
+                    cacheTotalPill.SetState("CACHE " + FileUtil.FormatBytes(scan.TotalBytes),
+                        Theme.Cyan, Theme.Tint(Theme.Cyan, 22), Theme.Cyan);
+            }
+
+            if (cacheBreakdownLabel != null)
+            {
+                string text = "dstorage " + FileUtil.FormatBytes(scan.DstorageBytes) +
+                    "  •  pipelines " + FileUtil.FormatBytes(scan.PipelinesBytes) +
+                    "  •  shaders " + FileUtil.FormatBytes(scan.ShadersBytes) +
+                    "  •  images " + FileUtil.FormatBytes(scan.ImagesBytes);
+                if (scan.OtherBytes > 0)
+                    text += "  •  other " + FileUtil.FormatBytes(scan.OtherBytes);
+                cacheBreakdownLabel.Text = text;
+            }
+
+            string version = runnerInfo != null && runnerInfo.Found && runnerInfo.DisplayVersion.Length > 0
+                ? runnerInfo.DisplayVersion : "the current runner";
+            if (cacheStaleLabel != null)
+            {
+                if (scan.StaleCount > 0)
+                {
+                    cacheStaleLabel.ForeColor = Theme.Amber;
+                    cacheStaleLabel.Text = "≈" + FileUtil.FormatBytes(scan.StaleBytes) +
+                        " (" + scan.StaleCount + " files) is stale from before " + version +
+                        " - safe to clean, the runner rebuilds what it needs.";
+                }
+                else if (scan.Cutoff == DateTime.MinValue)
+                {
+                    cacheStaleLabel.ForeColor = Theme.Faint;
+                    cacheStaleLabel.Text = "Stale check unavailable (runner install date unknown).";
+                }
+                else
+                {
+                    cacheStaleLabel.ForeColor = Theme.Green;
+                    cacheStaleLabel.Text = "No stale cache - everything was used since " + version + " was installed.";
+                }
+            }
+
+            if (cacheFreeLabel != null)
+            {
+                if (scan.DriveFreeBytes >= 0)
+                {
+                    cacheFreeLabel.ForeColor = criticalDisk ? Theme.Red : lowDisk ? Theme.Amber : Theme.Faint;
+                    cacheFreeLabel.Text = "Disk free: " + FileUtil.FormatBytes(scan.DriveFreeBytes) +
+                        (criticalDisk
+                            ? " - critically low! The runner needs room to rebuild its cache."
+                            : lowDisk
+                                ? " - low. The runner needs room to rebuild its cache."
+                                : "");
+                }
+                else
+                {
+                    cacheFreeLabel.ForeColor = Theme.Faint;
+                    cacheFreeLabel.Text = "";
+                }
+            }
+
+            if (cleanCacheButton != null)
+            {
+                cleanCacheButton.Visible = scan.StaleCount > 0;
+                cleanCacheButton.Enabled = !running && !busy && scan.StaleCount > 0;
+                if (launchTip != null)
+                    launchTip.SetToolTip(cleanCacheButton, running
+                        ? "Close the game before cleaning the cache."
+                        : "Delete ≈" + FileUtil.FormatBytes(scan.StaleBytes) + " (" + scan.StaleCount +
+                          " files) the runner has not touched since " + version +
+                          " was installed. A passcode confirmation is required.");
+            }
+            if (openCacheButton != null) openCacheButton.Enabled = !busy;
+        }
+
+        private void CleanCacheClicked()
+        {
+            if (ProcessUtil.GameIsRunning())
+            {
+                MessageBox.Show(this, "Close the game before cleaning its cache.",
+                    "Clean stale cache", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (cacheScanBusy || cacheScan == null)
+            {
+                cacheCleanPending = true;
+                RefreshCacheScan(true);
+                return;
+            }
+            ShowCleanCachePreview();
+        }
+
+        private void ShowCleanCachePreview()
+        {
+            CacheScan scan = cacheScan;
+            if (scan == null || scan.StaleCount == 0) return;
+            if (ProcessUtil.GameIsRunning())
+            {
+                MessageBox.Show(this, "Close the game before cleaning its cache.",
+                    "Clean stale cache", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string version = runnerInfo != null && runnerInfo.Found && runnerInfo.DisplayVersion.Length > 0
+                ? runnerInfo.DisplayVersion : "the current runner";
+            string when = scan.Cutoff == DateTime.MinValue
+                ? "the runner was installed"
+                : scan.Cutoff.ToString("yyyy-MM-dd HH:mm");
+            string body = "Permanently delete stale runner cache?\n\n" +
+                "Files: " + scan.StaleCount + " (" + FileUtil.FormatBytes(scan.StaleBytes) + ")\n" +
+                "Only files under cache\\pipelines and cache\\shaders that have not been " +
+                "touched since " + version + " was installed (" + when + ").\n\n" +
+                "Untouched: your saves (data\\), the dstorage asset cache, images, " +
+                "and the live cache indexes.\n" +
+                "If a deleted entry is still needed, the runner rebuilds it on demand - " +
+                "expect some hitches while it recompiles.\n\nThis cannot be undone.";
+
+            if (!CodeConfirmDialog.Show(this, "Clean stale cache", body, "Clean cache")) return;
+            if (ProcessUtil.GameIsRunning())
+            {
+                MessageBox.Show(this, "Close the game before cleaning its cache.",
+                    "Clean stale cache", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            CacheScan victim = cacheScan;
+            Exception failure;
+            CacheCleanResult result = ProgressDialog.Run<CacheCleanResult>(this, "Cleaning stale cache",
+                delegate(Action<string> report)
+                {
+                    return CacheCare.CleanStale(victim, report);
+                }, out failure);
+            if (failure != null)
+            {
+                MessageBox.Show(this, failure.Message, "Clean stale cache failed",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                SetStatus("Cleaning the stale cache failed. Nothing was changed.", Theme.Amber, false);
+                RefreshCacheScan(true);
+                return;
+            }
+            int deleted = result != null ? result.FilesDeleted : 0;
+            long freed = result != null ? result.BytesFreed : 0;
+            int errors = result != null ? result.Errors : 0;
+            SetStatus("Stale cache cleaned: " + deleted + " files, " +
+                FileUtil.FormatBytes(freed) + " freed" +
+                (errors > 0 ? " (" + errors + " could not be deleted - close the game and retry)" : "") + ".",
+                errors > 0 ? Theme.Amber : Theme.Green, false);
+            RefreshCacheScan(true);
+        }
+
+        private void OpenCacheFolder()
+        {
+            try
+            {
+                string dir = CacheCare.CacheDirFor(manager.RunnerDir);
+                if (string.IsNullOrEmpty(dir)) return;
+                Directory.CreateDirectory(dir);
+                Process.Start("explorer.exe", "\"" + dir + "\"");
+            }
+            catch (Exception ex) { ShowError("Open cache folder", ex); }
         }
 
         private void FpsOverlayChanged(object sender, EventArgs e)
@@ -534,8 +820,11 @@ namespace SaveDeck
                 (snapshotNote.Length > 0 ? "\nBefore the update: " + snapshotNote : "") +
                 (result.BackupPath.Length > 0 ? "\nBackup of the old runner: " + result.BackupPath : "") +
                 titleNote +
-                "\n\nThe first launch after a shader-heavy update may take several minutes.",
+                "\n\nThe first launch after a shader-heavy update may take several minutes." +
+                "\n\nPrevious-version cache: open the Launch tab - files the old runner " +
+                "left behind can now be cleaned from the Runner cache card.",
                 "Runner updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            RefreshCacheScan(true, true);
             CheckRunnerUpdates(false);
             RefreshProfiles(config.ActiveProfile);
         }
@@ -894,6 +1183,7 @@ namespace SaveDeck
 
             UpdateSelectionChrome();
             UpdateFrameGenUi();
+            UpdateCacheUi(cacheScan);
             LayoutHeader();
         }
 

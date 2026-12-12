@@ -2106,6 +2106,59 @@ namespace SaveDeck
             Check(Manager.DetectTitleId(runner3, "") == oldTitle,
                 "title detection elects the majority title when old and new coexist");
 
+            Console.WriteLine("Runner cache care");
+            string cacheRunner = Path.Combine(root, "runner-cache");
+            string cacheDir = Path.Combine(cacheRunner, "cache");
+            DateTime cutoff = DateTime.Now.AddDays(-1);
+            DateTime oldTime = cutoff.AddDays(-1);
+            DateTime newTime = DateTime.Now;
+            string pipeOld = Path.Combine(cacheDir, "pipelines", "blobs-x", "ab", "oldhash");
+            string pipeFresh = Path.Combine(cacheDir, "pipelines", "blobs-x", "cd", "freshhash");
+            string pipeIndex = Path.Combine(cacheDir, "pipelines", "created-pipelines.bin");
+            string shaderOld = Path.Combine(cacheDir, "shaders", "ef", "oldshader");
+            string dstore = Path.Combine(cacheDir, "dstorage", "data.bin");
+            string image = Path.Combine(cacheDir, "images", "title.dll");
+            Write(pipeOld, new string('p', 100));
+            Write(pipeFresh, new string('f', 60));
+            Write(pipeIndex, new string('i', 40));
+            Write(shaderOld, new string('s', 50));
+            Write(dstore, new string('d', 200));
+            Write(image, new string('g', 30));
+            File.SetLastWriteTime(pipeOld, oldTime);
+            File.SetLastWriteTime(pipeIndex, oldTime);
+            File.SetLastWriteTime(shaderOld, oldTime);
+            File.SetLastWriteTime(dstore, oldTime);
+            File.SetLastWriteTime(image, oldTime);
+            File.SetLastWriteTime(pipeFresh, newTime);
+            string buildTxt = Path.Combine(cacheRunner, "BUILD.txt");
+            Write(buildTxt, "stub build");
+            File.SetLastWriteTime(buildTxt, cutoff);
+            Check(Math.Abs((CacheCare.InstallCutoff(cacheRunner) - cutoff).TotalSeconds) < 3,
+                "install cutoff is read from BUILD.txt");
+            CacheScan scan = CacheCare.Scan(cacheRunner, cutoff);
+            Check(scan.Exists && scan.TotalFiles == 6 && scan.PipelinesFiles == 3 &&
+                  scan.ShadersFiles == 1 && scan.DstorageFiles == 1 && scan.ImagesFiles == 1 &&
+                  scan.DstorageBytes == 200,
+                "cache scan measures every class separately");
+            Check(scan.StaleCount == 2 && scan.StaleBytes == 150,
+                "stale = untouched pipelines/shaders entries only (index, dstorage, images and fresh files excluded)");
+            Check(!CacheCare.Scan(Path.Combine(root, "no-such-runner"), DateTime.MinValue).Exists,
+                "scan of a missing cache reports not-exists instead of throwing");
+            string outsider = Path.Combine(cacheRunner, "data", "keep-save.dat");
+            Write(outsider, "precious");
+            scan.StaleFiles.Add(outsider);
+            CacheCleanResult cleaned = CacheCare.CleanStale(scan, null);
+            Check(cleaned.FilesDeleted == 2 && cleaned.Skipped >= 1 &&
+                  !File.Exists(pipeOld) && !File.Exists(shaderOld) && File.Exists(outsider),
+                "clean deletes only validated stale entries and refuses the tampered outsider path");
+            Check(File.Exists(pipeFresh) && File.Exists(pipeIndex) &&
+                  File.Exists(dstore) && File.Exists(image),
+                "clean keeps fresh entries, the class-root index, dstorage and images");
+            Check(!Directory.Exists(Path.Combine(cacheDir, "pipelines", "blobs-x", "ab")) &&
+                  Directory.Exists(Path.Combine(cacheDir, "pipelines")) &&
+                  Directory.Exists(Path.Combine(cacheDir, "pipelines", "blobs-x", "cd")),
+                "emptied blob folders are pruned while class roots and live folders stay");
+
             Console.WriteLine("Junction safety");
             string link = Path.Combine(root, "safety-link");
             string target = Path.Combine(root, "safety-target");

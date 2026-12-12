@@ -102,6 +102,23 @@ namespace SaveDeck
         private Label launchHint;
         private ModernButton launchButton;
 
+        private CardPanel cacheGroup;
+        private Label cacheSectionLabel;
+        private Pill cacheTotalPill;
+        private Label cacheBreakdownLabel;
+        private Label cacheStaleLabel;
+        private Label cacheFreeLabel;
+        private ModernButton cleanCacheButton;
+        private ModernButton refreshCacheButton;
+        private ModernButton openCacheButton;
+        private CacheScan cacheScan;
+        private DateTime cacheScannedAt = DateTime.MinValue;
+        private bool cacheScanBusy;
+        private bool cacheCleanPending;
+        private bool cachePromptAfterUpdate;
+        private bool cacheRescanPending;
+        private int cacheToken = 0;
+
         private LiveStatusBar statusBar;
         private Timer liveTimer;
 
@@ -142,6 +159,7 @@ namespace SaveDeck
             {
                 AutoRepairMissingComponentsFromBackup();
                 CheckRunnerUpdates();
+                RefreshCacheScan();
                 SyncAllBackups("startup", true);
             };
         }
@@ -503,6 +521,10 @@ namespace SaveDeck
             activeGroup.Elevated = false;
             activeGroup.Radius = 12;
             launchCard.Controls.Add(activeGroup);
+            cacheGroup = new CardPanel();
+            cacheGroup.Elevated = false;
+            cacheGroup.Radius = 12;
+            launchCard.Controls.Add(cacheGroup);
 
             launchActiveSection = MakeSectionLabel("PROFILE FOR NEXT LAUNCH", 16, 12);
             launchActiveSection.Width = 320;
@@ -659,6 +681,75 @@ namespace SaveDeck
             launchHint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             overlayGroup.Controls.Add(launchHint);
 
+            // Runner cache card: per-class sizes, the stale tail left behind by
+            // runner updates, and the guarded one-click cleanup (preview +
+            // passcode). The actual scan/clean logic lives in CacheCare.
+            cacheSectionLabel = MakeSectionLabel("RUNNER CACHE", 16, 12);
+            cacheSectionLabel.Width = 300;
+            cacheGroup.Controls.Add(cacheSectionLabel);
+
+            cacheTotalPill = new Pill();
+            cacheTotalPill.SetState("CACHE -", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Faint);
+            cacheTotalPill.SetBounds(16, 10, 150, 24);
+            cacheTotalPill.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            cacheGroup.Controls.Add(cacheTotalPill);
+
+            cacheBreakdownLabel = new Label();
+            cacheBreakdownLabel.Text = "Measuring the runner cache...";
+            cacheBreakdownLabel.Font = Theme.Small;
+            cacheBreakdownLabel.ForeColor = Theme.Muted;
+            cacheBreakdownLabel.BackColor = Color.Transparent;
+            cacheBreakdownLabel.AutoEllipsis = true;
+            cacheBreakdownLabel.SetBounds(16, 38, 336, 18);
+            cacheBreakdownLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            cacheGroup.Controls.Add(cacheBreakdownLabel);
+
+            cacheStaleLabel = new Label();
+            cacheStaleLabel.Text = "";
+            cacheStaleLabel.Font = Theme.Small;
+            cacheStaleLabel.ForeColor = Theme.Amber;
+            cacheStaleLabel.BackColor = Color.Transparent;
+            cacheStaleLabel.AutoEllipsis = true;
+            cacheStaleLabel.SetBounds(16, 58, 336, 18);
+            cacheStaleLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            cacheGroup.Controls.Add(cacheStaleLabel);
+
+            cacheFreeLabel = new Label();
+            cacheFreeLabel.Text = "";
+            cacheFreeLabel.Font = Theme.Small;
+            cacheFreeLabel.ForeColor = Theme.Faint;
+            cacheFreeLabel.BackColor = Color.Transparent;
+            cacheFreeLabel.AutoEllipsis = true;
+            cacheFreeLabel.SetBounds(16, 78, 336, 18);
+            cacheFreeLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            cacheGroup.Controls.Add(cacheFreeLabel);
+
+            cleanCacheButton = new ModernButton();
+            cleanCacheButton.Text = "Clean stale cache";
+            cleanCacheButton.Kind = ButtonKind.Primary;
+            cleanCacheButton.Accent = Theme.Amber;
+            cleanCacheButton.Glyph = "\uE74D";
+            cleanCacheButton.Font = Theme.SmallBold;
+            cleanCacheButton.SetBounds(16, 100, 170, 28);
+            cleanCacheButton.Visible = false;
+            cacheGroup.Controls.Add(cleanCacheButton);
+
+            refreshCacheButton = new ModernButton();
+            refreshCacheButton.Text = "Refresh";
+            refreshCacheButton.Kind = ButtonKind.Secondary;
+            refreshCacheButton.Glyph = "\uE72C";
+            refreshCacheButton.Font = Theme.SmallBold;
+            refreshCacheButton.SetBounds(194, 100, 100, 28);
+            cacheGroup.Controls.Add(refreshCacheButton);
+
+            openCacheButton = new ModernButton();
+            openCacheButton.Text = "Open folder";
+            openCacheButton.Kind = ButtonKind.Ghost;
+            openCacheButton.Glyph = "\uE8B7";
+            openCacheButton.Font = Theme.SmallBold;
+            openCacheButton.SetBounds(302, 100, 120, 28);
+            cacheGroup.Controls.Add(openCacheButton);
+
             launchButton = new ModernButton();
             launchButton.Text = "Launch game";
             launchButton.Kind = ButtonKind.Primary;
@@ -763,6 +854,7 @@ namespace SaveDeck
                 launchNavButton.Kind = kind == PageLaunch ? ButtonKind.Primary : ButtonKind.Ghost;
             if (backupsButton != null)
                 backupsButton.Kind = kind == PageBackups ? ButtonKind.Primary : ButtonKind.Ghost;
+            if (kind == PageLaunch) RefreshCacheScan();
         }
 
         /// <summary>Creates the Backups card content once (embedded, borderless) and
@@ -854,9 +946,12 @@ namespace SaveDeck
                 int lw2 = (lw - 16) / 2;
                 int x2 = 20 + lw2 + 16;
                 launchTitle.SetBounds(20, 16, 220, 18);
-                int row2Y = Math.Max(232, pageH - 64 - 16 - 150);
+                int cacheY = 44 + 176 + 12;
+                int row2Y = cacheY + 140 + 12;
                 displayGroup.SetBounds(20, 44, lw2, 176);
                 perfGroup.SetBounds(x2, 44, lw2, 176);
+                cacheGroup.Visible = true;
+                cacheGroup.SetBounds(20, cacheY, lw, 140);
                 overlayGroup.SetBounds(20, row2Y, lw2, 150);
                 activeGroup.SetBounds(x2, row2Y, lw2, 150);
                 launchActiveSection.SetBounds(16, 12, lw2 - 32, 18);
@@ -885,8 +980,18 @@ namespace SaveDeck
                 displayGroup.SetBounds(20, 44, lw, 150);
                 perfGroup.SetBounds(20, 206, lw, 168);
                 int halfW = (lw - 16) / 2;
-                overlayGroup.SetBounds(20, 386, halfW, 118);
-                activeGroup.SetBounds(20 + halfW + 16, 386, halfW, 118);
+                // The cache card joins the stacked layout only when the page is
+                // tall enough that the bottom row still clears the Launch
+                // button; on a short window it steps aside entirely.
+                int cacheY2 = 386;
+                int maxCacheH = (pageH - 64 - 12 - 118) - cacheY2 - 12;
+                bool showCache = maxCacheH >= 100;
+                int cacheH2 = showCache ? Math.Min(140, maxCacheH) : 0;
+                int rowY = showCache ? cacheY2 + cacheH2 + 12 : cacheY2;
+                cacheGroup.Visible = showCache;
+                if (showCache) cacheGroup.SetBounds(20, cacheY2, lw, cacheH2);
+                overlayGroup.SetBounds(20, rowY, halfW, 118);
+                activeGroup.SetBounds(20 + halfW + 16, rowY, halfW, 118);
                 launchActiveSection.SetBounds(16, 12, halfW - 32, 18);
                 launchActiveLabel.SetBounds(16, 34, halfW - 32, 26);
                 launchActiveSub.SetBounds(16, 64, halfW - 32, 18);
@@ -906,6 +1011,19 @@ namespace SaveDeck
                 mapMouseToggle.SetBounds(16, 52, halfW - 32, 30);
                 launchHint.SetBounds(16, 90, halfW - 32, 18);
                 launchHint.Visible = pageH >= 560;
+            }
+            if (cacheGroup != null && cacheSectionLabel != null)
+            {
+                int cw = Math.Max(200, cacheGroup.Width - 32);
+                cacheSectionLabel.SetBounds(16, 12, Math.Max(140, cw - 200), 18);
+                int pillW = Math.Min(240, Math.Max(110, cacheTotalPill.PreferredWidth()));
+                cacheTotalPill.SetBounds(16 + cw - pillW, 10, pillW, 24);
+                cacheBreakdownLabel.SetBounds(16, 38, cw, 18);
+                cacheStaleLabel.SetBounds(16, 58, cw, 18);
+                cacheFreeLabel.SetBounds(16, 78, cw, 18);
+                cleanCacheButton.SetBounds(16, 100, 170, 28);
+                refreshCacheButton.SetBounds(194, 100, 100, 28);
+                openCacheButton.SetBounds(302, 100, 120, 28);
             }
             launchButton.SetBounds(20, pageH - 64, pageW - 40, 48);
 

@@ -113,6 +113,150 @@ namespace SaveDeck
         }
     }
 
+    /// <summary>
+    /// Passcode confirmation for deliberate, hard-to-undo actions: a fresh
+    /// 6-digit code is generated each time and the confirm button stays
+    /// disabled until the user types exactly that code. Same friction pattern
+    /// as the permanent backup-delete dialog.
+    /// </summary>
+    public sealed class CodeConfirmDialog : Form
+    {
+        private bool confirmed;
+
+        public static bool Show(IWin32Window owner, string title, string bodyText, string confirmText)
+        {
+            CodeConfirmDialog dialog = new CodeConfirmDialog(title, bodyText, confirmText);
+            using (dialog)
+            {
+                dialog.ShowDialog(owner);
+                return dialog.confirmed;
+            }
+        }
+
+        private CodeConfirmDialog(string title, string bodyText, string confirmText)
+        {
+            string code;
+            using (System.Security.Cryptography.RandomNumberGenerator rng =
+                System.Security.Cryptography.RandomNumberGenerator.Create())
+            {
+                byte[] bytes = new byte[4];
+                rng.GetBytes(bytes);
+                int value = Math.Abs(BitConverter.ToInt32(bytes, 0) % 900000) + 100000;
+                code = value.ToString("D6");
+            }
+
+            Text = title;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            KeyPreview = true;
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            Font = Theme.Body;
+            ClientSize = new Size(480, 348);
+            DoubleBuffered = true;
+
+            Label heading = new Label();
+            heading.Text = title;
+            heading.Font = Theme.H2;
+            heading.ForeColor = Theme.Amber;
+            heading.BackColor = Color.Transparent;
+            heading.SetBounds(24, 18, 432, 28);
+            Controls.Add(heading);
+
+            Label body = new Label();
+            body.Font = Theme.Small;
+            body.ForeColor = Theme.Muted;
+            body.BackColor = Color.Transparent;
+            body.SetBounds(24, 52, 432, 118);
+            body.Text = bodyText;
+            Controls.Add(body);
+
+            Label prompt = new Label();
+            prompt.Text = "To confirm, type this code:";
+            prompt.Font = Theme.SmallBold;
+            prompt.ForeColor = Theme.Text;
+            prompt.BackColor = Color.Transparent;
+            prompt.SetBounds(24, 182, 432, 18);
+            Controls.Add(prompt);
+
+            Label codeLabel = new Label();
+            codeLabel.Text = code;
+            codeLabel.Font = new Font("Consolas", 20f, FontStyle.Bold, GraphicsUnit.Point);
+            codeLabel.ForeColor = Theme.Cyan;
+            codeLabel.BackColor = Color.Transparent;
+            codeLabel.SetBounds(24, 202, 432, 32);
+            Controls.Add(codeLabel);
+
+            TextBox entry = new TextBox();
+            entry.Font = new Font("Consolas", 14f, FontStyle.Regular, GraphicsUnit.Point);
+            entry.BackColor = Theme.CardAlt;
+            entry.ForeColor = Theme.Text;
+            entry.BorderStyle = BorderStyle.FixedSingle;
+            entry.SetBounds(24, 240, 200, 32);
+            Controls.Add(entry);
+
+            ModernButton confirmButton = new ModernButton();
+            confirmButton.Text = confirmText;
+            confirmButton.Kind = ButtonKind.Danger;
+            confirmButton.Accent = Theme.Amber;
+            confirmButton.Font = Theme.SmallBold;
+            confirmButton.SetBounds(24, 288, 208, 44);
+            confirmButton.Enabled = false;
+            confirmButton.Click += delegate { confirmed = true; Close(); };
+            Controls.Add(confirmButton);
+
+            ModernButton cancelButton = new ModernButton();
+            cancelButton.Text = "Cancel";
+            cancelButton.Kind = ButtonKind.Secondary;
+            cancelButton.Accent = Theme.Muted;
+            cancelButton.Font = Theme.SmallBold;
+            cancelButton.SetBounds(248, 288, 208, 44);
+            cancelButton.Click += delegate { confirmed = false; Close(); };
+            Controls.Add(cancelButton);
+
+            entry.TextChanged += delegate
+            {
+                confirmButton.Enabled = string.Equals(entry.Text.Trim(), code, StringComparison.Ordinal);
+            };
+            entry.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter && confirmButton.Enabled)
+                {
+                    e.SuppressKeyPress = true;
+                    confirmed = true;
+                    Close();
+                }
+            };
+            ActiveControl = entry;
+
+            KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; confirmed = false; Close(); }
+            };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.DarkTitleBar(this);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            using (LinearGradientBrush br = new LinearGradientBrush(
+                new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height)),
+                Theme.BgTop, Theme.Bg, 90f))
+                e.Graphics.FillRectangle(br, ClientRectangle);
+            using (LinearGradientBrush strip = new LinearGradientBrush(
+                new Rectangle(0, 0, Math.Max(1, Width), 4), Theme.Amber, Theme.Cyan, 0f))
+                e.Graphics.FillRectangle(strip, new Rectangle(0, 0, Width, 4));
+            base.OnPaint(e);
+        }
+    }
+
     public sealed class ProgressDialog : Form
     {
         private Label status;

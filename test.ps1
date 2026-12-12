@@ -15,6 +15,7 @@ $out = Join-Path $env:TEMP 'SaveDeck.SelfTest.exe'
     (Join-Path $root 'src\RunnerInstaller.cs') `
     (Join-Path $root 'src\Backups.cs') `
     (Join-Path $root 'src\CloudSync.cs') `
+    (Join-Path $root 'src\CacheCare.cs') `
     (Join-Path $root 'src\Manager.cs') `
     (Join-Path $root 'tests\SelfTest.cs')
 
