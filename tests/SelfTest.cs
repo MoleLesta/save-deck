@@ -939,13 +939,29 @@ namespace SaveDeck
             AppConfig round = new AppConfig();
             round.DisplayMode = "borderless";
             round.FpsOverlay = true;
-            round.MapMouse = true;
+            round.HideMapCursor = true;
+            round.ControllerPrompts = true;
             round.FrameGen = "3x";
             round.FrameRateCap = "120";
             round.Save(configPath);
             AppConfig roundTrip = AppConfig.Load(configPath);
-            Check(roundTrip.FpsOverlay && roundTrip.MapMouse,
-                "FPS counter and map mouse settings survive a save/load round trip");
+            Check(roundTrip.FpsOverlay && roundTrip.HideMapCursor && roundTrip.ControllerPrompts,
+                "FPS counter, hide-map-cursor and controller-prompts settings survive a save/load round trip");
+            // Legacy "mapmouse" meant "show the map cursor" (1 = shown). The new
+            // "hidemapcursor" must invert it so existing settings keep their exact
+            // in-game behaviour, and the new key must win when both are present.
+            string legacyHidden = Path.Combine(root, "legacy-mapmouse-off.ini");
+            Write(legacyHidden, "mapmouse=0\n");
+            Check(AppConfig.Load(legacyHidden).HideMapCursor,
+                "legacy mapmouse=0 (cursor hidden) migrates to HideMapCursor on");
+            string legacyShown = Path.Combine(root, "legacy-mapmouse-on.ini");
+            Write(legacyShown, "mapmouse=1\n");
+            Check(!AppConfig.Load(legacyShown).HideMapCursor,
+                "legacy mapmouse=1 (cursor shown) migrates to HideMapCursor off");
+            string legacyBoth = Path.Combine(root, "legacy-mapmouse-both.ini");
+            Write(legacyBoth, "mapmouse=1\nhidemapcursor=1\n");
+            Check(AppConfig.Load(legacyBoth).HideMapCursor,
+                "new hidemapcursor key wins over the legacy mapmouse key");
             Check(Manager.NormalizeFrameGen(roundTrip.FrameGen) == "3x",
                 "frame gen setting survives a save/load round trip");
             Check(Manager.NormalizeFrameRateCap(roundTrip.FrameRateCap) == "120",
@@ -957,7 +973,8 @@ namespace SaveDeck
             cfg.SeriesX = false;
             cfg.DisplayMode = "borderless";
             cfg.FpsOverlay = false;
-            cfg.MapMouse = false;
+            cfg.HideMapCursor = true;
+            cfg.ControllerPrompts = false;
             cfg.FrameGen = "off";
             cfg.FrameRateCap = "default";
             Manager m3 = new Manager(cfg);
@@ -972,7 +989,8 @@ namespace SaveDeck
             Check(psi.Arguments.EndsWith("-- -skipToIIS"), "intro skipped like series-x.cmd");
             Check(psi.EnvironmentVariables["LARP_DISPLAY_MODE"] == "fullscreen",
                 "legacy borderless setting launches in fullscreen");
-            Check(psi.EnvironmentVariables["LARP_MAP_MOUSE"] == "0", "map mouse off is passed as LARP_MAP_MOUSE=0");
+            Check(psi.EnvironmentVariables["LARP_MAP_MOUSE"] == "0", "hide map cursor on is passed as LARP_MAP_MOUSE=0");
+            Check(psi.EnvironmentVariables["LARP_PROMPTS"] == "auto", "controller prompts off leaves LARP_PROMPTS=auto");
             Check(!psi.EnvironmentVariables.ContainsKey("LARP_PERF_OVERLAY"),
                 "FPS counter is not enabled unless selected");
             Check(!psi.EnvironmentVariables.ContainsKey("LARP_FRAME_GENERATION"),
@@ -997,7 +1015,8 @@ namespace SaveDeck
             cfg.SeriesX = true;
             cfg.DisplayMode = "fullscreen";
             cfg.FpsOverlay = true;
-            cfg.MapMouse = true;
+            cfg.HideMapCursor = false;
+            cfg.ControllerPrompts = true;
             cfg.FrameGen = "3x";
             cfg.FrameRateCap = "120";
             ProcessStartInfo psiX = new Manager(cfg).BuildStartInfo(out outLog, out errLog);
@@ -1006,7 +1025,9 @@ namespace SaveDeck
             Check(psiX.EnvironmentVariables["LARP_PERF_OVERLAY"] == "mini",
                 "FPS counter env var set to the one-line size");
             Check(!psiX.EnvironmentVariables.ContainsKey("LARP_MAP_MOUSE"),
-                "map mouse on leaves LARP_MAP_MOUSE unset");
+                "hide map cursor off leaves LARP_MAP_MOUSE unset");
+            Check(psiX.EnvironmentVariables["LARP_PROMPTS"] == "xbox",
+                "controller prompts on forces LARP_PROMPTS=xbox");
             Check(psiX.EnvironmentVariables["LARP_FRAME_GENERATION"] == "3x",
                 "frame gen multiplier passed through");
             Check(psiX.EnvironmentVariables["LARP_FRAME_GENERATOR"] == "dlss",

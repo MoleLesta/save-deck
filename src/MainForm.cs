@@ -97,7 +97,8 @@ namespace SaveDeck
         private ModernButton repairComponentsButton;
         private SelectControl fpsCapSelect;
         private ToggleSwitch fpsToggle;
-        private ToggleSwitch mapMouseToggle;
+        private ToggleSwitch hideMapCursorToggle;
+        private ToggleSwitch controllerPromptsToggle;
         private ToolTip launchTip;
         private Label launchHint;
         private ModernButton launchButton;
@@ -642,11 +643,17 @@ namespace SaveDeck
             fpsToggle.SetBounds(18, 258, 160, 28);
             overlayGroup.Controls.Add(fpsToggle);
 
-            mapMouseToggle = new ToggleSwitch();
-            mapMouseToggle.Text = "Map mouse";
-            mapMouseToggle.Accent = Theme.Cyan;
-            mapMouseToggle.SetBounds(186, 258, 168, 28);
-            overlayGroup.Controls.Add(mapMouseToggle);
+            hideMapCursorToggle = new ToggleSwitch();
+            hideMapCursorToggle.Text = "Hide map cursor";
+            hideMapCursorToggle.Accent = Theme.Cyan;
+            hideMapCursorToggle.SetBounds(186, 258, 168, 28);
+            overlayGroup.Controls.Add(hideMapCursorToggle);
+
+            controllerPromptsToggle = new ToggleSwitch();
+            controllerPromptsToggle.Text = "Controller prompts";
+            controllerPromptsToggle.Accent = Theme.Violet;
+            controllerPromptsToggle.SetBounds(18, 290, 168, 28);
+            overlayGroup.Controls.Add(controllerPromptsToggle);
 
             launchTip = new ToolTip();
             launchTip.InitialDelay = 1200;
@@ -665,9 +672,13 @@ namespace SaveDeck
                 "Show The runner's one-line FPS counter in the upper-left corner:\n" +
                 "frame rate, frame time and 1% low. Press F9 in game to\n" +
                 "cycle small / medium / off.");
-            launchTip.SetToolTip(mapMouseToggle,
-                "World-map mouse and its cursor. Off hides the map cursor and disables\n" +
-                "map click / drag / zoom; set a destination with a controller instead.");
+            launchTip.SetToolTip(hideMapCursorToggle,
+                "Hide the world-map cursor and disable map mouse click / drag / zoom;\n" +
+                "set a destination with a controller instead. On = cursor hidden.");
+            launchTip.SetToolTip(controllerPromptsToggle,
+                "Force Xbox button prompts. The game sometimes shows keyboard key-caps\n" +
+                "even with a controller connected (especially after a fresh boot);\n" +
+                "this keeps controller prompts on from launch. Keyboard still works.");
             launchTip.SetToolTip(fpsCapSelect,
                 "Frame-rate cap. Default uses options.ini / 60.\n" +
                 "Higher caps need more CPU/GPU; 60 is stable on this runner.");
@@ -969,9 +980,10 @@ namespace SaveDeck
                 repairComponentsButton.SetBounds(lw2 - 186, 72, 170, 22);
                 fpsCapFieldLabel.SetBounds(16, 104, 240, 18);
                 fpsCapSelect.SetBounds(16, 124, lw2 - 32, 34);
-                fpsToggle.SetBounds(16, 14, lw2 - 32, 32);
-                mapMouseToggle.SetBounds(16, 54, lw2 - 32, 32);
-                launchHint.SetBounds(16, 94, lw2 - 32, 18);
+                fpsToggle.SetBounds(16, 12, lw2 - 32, 32);
+                hideMapCursorToggle.SetBounds(16, 48, lw2 - 32, 32);
+                controllerPromptsToggle.SetBounds(16, 84, lw2 - 32, 32);
+                launchHint.SetBounds(16, 122, lw2 - 32, 18);
                 launchHint.Visible = true;
             }
             else
@@ -1007,9 +1019,10 @@ namespace SaveDeck
                 repairComponentsButton.SetBounds(lw - 186, 70, 170, 22);
                 fpsCapFieldLabel.SetBounds(16, 96, 240, 18);
                 fpsCapSelect.SetBounds(16, 116, lw - 32, 32);
-                fpsToggle.SetBounds(16, 14, halfW - 32, 30);
-                mapMouseToggle.SetBounds(16, 52, halfW - 32, 30);
-                launchHint.SetBounds(16, 90, halfW - 32, 18);
+                fpsToggle.SetBounds(16, 8, halfW - 32, 26);
+                hideMapCursorToggle.SetBounds(16, 38, halfW - 32, 26);
+                controllerPromptsToggle.SetBounds(16, 68, halfW - 32, 26);
+                launchHint.SetBounds(16, 98, halfW - 32, 18);
                 launchHint.Visible = pageH >= 560;
             }
             if (cacheGroup != null && cacheSectionLabel != null)

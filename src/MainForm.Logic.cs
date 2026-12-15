@@ -54,7 +54,8 @@ namespace SaveDeck
             }
             fpsCapSelect.SelectionChanged += FpsCapChanged;
             fpsToggle.CheckedChanged += FpsOverlayChanged;
-            mapMouseToggle.CheckedChanged += MapMouseChanged;
+            hideMapCursorToggle.CheckedChanged += HideMapCursorChanged;
+            controllerPromptsToggle.CheckedChanged += ControllerPromptsChanged;
             FormClosing += FormClosingHandler;
 
             liveTimer = new Timer();
@@ -74,7 +75,8 @@ namespace SaveDeck
             fpsCapSelect.SetSelectedSilent(FpsCapIndexFromValue(config.FrameRateCap));
             UpdateFrameGenUi();
             fpsToggle.SetCheckedSilent(config.FpsOverlay);
-            mapMouseToggle.SetCheckedSilent(config.MapMouse);
+            hideMapCursorToggle.SetCheckedSilent(config.HideMapCursor);
+            controllerPromptsToggle.SetCheckedSilent(config.ControllerPrompts);
             loading = false;
         }
 
@@ -543,15 +545,26 @@ namespace SaveDeck
                 : "FPS counter off.", Theme.Green, false);
         }
 
-        private void MapMouseChanged(object sender, EventArgs e)
+        private void HideMapCursorChanged(object sender, EventArgs e)
         {
             if (loading) return;
-            config.MapMouse = mapMouseToggle.Checked;
+            config.HideMapCursor = hideMapCursorToggle.Checked;
             SaveConfig();
-            SetStatus(config.MapMouse
-                ? "Map mouse on: the world-map cursor follows the mouse."
-                : "Map mouse off: the world-map cursor is hidden and map mouse controls are disabled.",
-                config.MapMouse ? Theme.Cyan : Theme.Amber, false);
+            SetStatus(config.HideMapCursor
+                ? "Hide map cursor on: the world-map cursor is hidden and map mouse controls are disabled."
+                : "Hide map cursor off: the world-map cursor follows the mouse.",
+                config.HideMapCursor ? Theme.Amber : Theme.Cyan, false);
+        }
+
+        private void ControllerPromptsChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+            config.ControllerPrompts = controllerPromptsToggle.Checked;
+            SaveConfig();
+            SetStatus(config.ControllerPrompts
+                ? "Controller prompts on: Xbox button prompts are forced, so keyboard key-caps never show."
+                : "Controller prompts off: prompts follow the last device used.",
+                config.ControllerPrompts ? Theme.Green : Theme.Muted, false);
         }
 
         private void SaveConfig()

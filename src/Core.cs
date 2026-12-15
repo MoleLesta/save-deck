@@ -14,7 +14,7 @@ namespace SaveDeck
     public static class AppPaths
     {
         /// <summary>App release version (also stamped into the exe assembly info).</summary>
-        public const string AppVersion = "1.0.17";
+        public const string AppVersion = "1.0.18";
 
         public static string LocalAppData
         {
@@ -45,8 +45,10 @@ namespace SaveDeck
         public string DisplayMode = "windowed";
         public bool SeriesX = true;
         public bool FpsOverlay = false;
-        /// <summary>Map mouse also draws the world-map cursor. Off suppresses both.</summary>
-        public bool MapMouse = false;
+        /// <summary>Hide the world-map cursor (and map mouse click/drag/zoom). On = fix active.</summary>
+        public bool HideMapCursor = true;
+        /// <summary>Force Xbox button prompts so keyboard key-caps are never previewed.</summary>
+        public bool ControllerPrompts = false;
         /// <summary>DLSS Frame Generation multiplier: off, 2x, 3x, 4x.</summary>
         public string FrameGen = "off";
         /// <summary>Frame-rate cap: default (options.ini), 30, 40, 60, 120, 144.</summary>
@@ -77,6 +79,7 @@ namespace SaveDeck
             try
             {
                 if (!File.Exists(path)) return c;
+                bool sawHide = false;
                 foreach (string raw in File.ReadAllLines(path))
                 {
                     string line = raw.Trim();
@@ -90,7 +93,11 @@ namespace SaveDeck
                     else if (k == "displaymode") c.DisplayMode = v;
                     else if (k == "seriesx") c.SeriesX = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                     else if (k == "fpsoverlay") c.FpsOverlay = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
-                    else if (k == "mapmouse") c.MapMouse = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k == "hidemapcursor") { c.HideMapCursor = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase)); sawHide = true; }
+                    // Legacy "mapmouse" meant "show the map cursor"; read it inverted so
+                    // existing settings keep their exact in-game behaviour.
+                    else if (k == "mapmouse" && !sawHide) c.HideMapCursor = !(v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                    else if (k == "controllerprompts") c.ControllerPrompts = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
                     else if (k == "framegen") c.FrameGen = v;
                     else if (k == "frameratecap") c.FrameRateCap = v;
                     else if (k == "activeprofile") c.ActiveProfile = v;
@@ -155,7 +162,8 @@ namespace SaveDeck
                 sb.AppendLine("displaymode=" + DisplayMode);
                 sb.AppendLine("seriesx=" + (SeriesX ? "1" : "0"));
                 sb.AppendLine("fpsoverlay=" + (FpsOverlay ? "1" : "0"));
-                sb.AppendLine("mapmouse=" + (MapMouse ? "1" : "0"));
+                sb.AppendLine("hidemapcursor=" + (HideMapCursor ? "1" : "0"));
+                sb.AppendLine("controllerprompts=" + (ControllerPrompts ? "1" : "0"));
                 sb.AppendLine("framegen=" + (FrameGen ?? "off"));
                 sb.AppendLine("frameratecap=" + (FrameRateCap ?? "default"));
                 sb.AppendLine("activeprofile=" + ActiveProfile);

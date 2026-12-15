@@ -2252,12 +2252,12 @@ namespace SaveDeck
             psi.EnvironmentVariables["LARP_DLSS_PATH"] = Path.Combine(bin, "dlss");
             psi.EnvironmentVariables["LARP_FSR_PATH"] = Path.Combine(bin, "fsr");
             psi.EnvironmentVariables["LARP_DS_TRIGGERS"] = "1";
-            psi.EnvironmentVariables["LARP_PROMPTS"] = "auto";
+            psi.EnvironmentVariables["LARP_PROMPTS"] = Config.ControllerPrompts ? "xbox" : "auto";
             psi.EnvironmentVariables["LARP_TRAINER"] = "1";
             psi.EnvironmentVariables["LARP_DISPLAY_MODE"] = NormalizeDisplayMode(Config.DisplayMode);
             if (Config.FpsOverlay) psi.EnvironmentVariables["LARP_PERF_OVERLAY"] = "mini";
-            // Off suppresses the world-map cursor together with map mouse click/drag/zoom.
-            if (!Config.MapMouse) psi.EnvironmentVariables["LARP_MAP_MOUSE"] = "0";
+            // On hides the world-map cursor together with map mouse click/drag/zoom.
+            if (Config.HideMapCursor) psi.EnvironmentVariables["LARP_MAP_MOUSE"] = "0";
             string fg = NormalizeFrameGen(Config.FrameGen);
             if (fg != "off")
             {
