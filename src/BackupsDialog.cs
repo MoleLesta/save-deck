@@ -167,7 +167,7 @@ namespace SaveDeck
 
             autoToggle = new ToggleSwitch();
             autoToggle.Text = "Back up automatically";
-            autoToggle.Accent = Theme.Green;
+            autoToggle.Accent = Theme.Cyan;
             autoToggle.SetBounds(24, 128, 230, 28);
             autoToggle.CheckedChanged += delegate { SaveOptions(); };
             Controls.Add(autoToggle);

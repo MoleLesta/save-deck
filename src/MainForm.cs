@@ -639,7 +639,7 @@ namespace SaveDeck
 
             fpsToggle = new ToggleSwitch();
             fpsToggle.Text = "FPS counter";
-            fpsToggle.Accent = Theme.Green;
+            fpsToggle.Accent = Theme.Cyan;
             fpsToggle.SetBounds(18, 258, 160, 28);
             overlayGroup.Controls.Add(fpsToggle);
 
@@ -651,7 +651,7 @@ namespace SaveDeck
 
             controllerPromptsToggle = new ToggleSwitch();
             controllerPromptsToggle.Text = "Controller prompts";
-            controllerPromptsToggle.Accent = Theme.Violet;
+            controllerPromptsToggle.Accent = Theme.Cyan;
             controllerPromptsToggle.SetBounds(18, 290, 168, 28);
             overlayGroup.Controls.Add(controllerPromptsToggle);
 
