@@ -2192,6 +2192,39 @@ namespace SaveDeck
             bool guarded = false;
             try { Junction.Remove(target); } catch (IOException) { guarded = true; }
             Check(guarded, "refuses to remove a real folder with the junction helper");
+
+            Console.WriteLine("PortWatch and runner layouts");
+            Check(Runners.PortWatchUrl == "https://portwatch-vi.xyz/",
+                "PortWatch URL is the official status site");
+            string sample = "{\"updated\":\"2026-12-22T06:17:23Z\",\"" +
+                "efforts\":[{\"id\":\"a\",\"tags\":[\"x\",\"y\"]},{\"id\":\"b\"}]," +
+                "\"news\":[{\"title\":\"[ ] taken down\"}],\"nukedBuilds\":[]," +
+                "\"note\":\"brackets [inside] strings\"}";
+            Check(PortWatchProbe.CountArrayItems(sample, "efforts") == 2 &&
+                  PortWatchProbe.CountArrayItems(sample, "news") == 1 &&
+                  PortWatchProbe.CountArrayItems(sample, "nukedBuilds") == 0 &&
+                  PortWatchProbe.CountArrayItems(sample, "missing") == -1,
+                "PortWatch array counts ignore nested arrays and brackets inside strings");
+            Check(PortWatchProbe.DescribeStatus(451).Contains("451") &&
+                  PortWatchProbe.DescribeStatus(404).Contains("404") &&
+                  PortWatchProbe.DescribeStatus(0).Contains("reached"),
+                "HTTP status descriptions explain takedown and missing sources");
+            RunnerInfo noSource = new RunnerInfo();
+            noSource.Found = true;
+            noSource.Version = "1.3.1";
+            Check(RunnerUpdates.Check(noSource).Error.Contains("PortWatch"),
+                "a runner with no recorded source directs the user to the PortWatch page");
+            string vodkaDir = Path.Combine(root, "vodka-portable");
+            Write(Path.Combine(vodkaDir, "vodka.exe"), "exe");
+            Check(Runners.IsVodka(vodkaDir) && Runners.IsRunner(vodkaDir) &&
+                  Runners.LarpExe(vodkaDir) == Path.Combine(vodkaDir, "vodka.exe"),
+                "a portable VODKA folder is recognised by vodka.exe");
+            string larpDir = Path.Combine(root, "larp-layout");
+            Write(Path.Combine(larpDir, "bin", "larp.exe"), "exe");
+            Write(Path.Combine(larpDir, "vodka.exe"), "exe");
+            Check(!Runners.IsVodka(larpDir) &&
+                  Runners.LarpExe(larpDir) == Path.Combine(larpDir, "bin", "larp.exe"),
+                "the classic bin/larp.exe layout keeps priority over a stray root executable");
         }
     }
 }

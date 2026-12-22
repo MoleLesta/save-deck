@@ -56,11 +56,13 @@ namespace SaveDeck
         private Panel profilesPage;
         private Panel launchPage;
         private Panel backupsPage;
+        private Panel portWatchPage;
         private BackupsDialog backupsView;
         private CardPanel activeBanner;
         private Panel activeDivider;
         private ModernButton profilesNavButton;
         private ModernButton launchNavButton;
+        private ModernButton portWatchNavButton;
         private ToolTip tips;
         private Avatar activeAvatar;
         private Label activeSectionLabel;
@@ -128,6 +130,22 @@ namespace SaveDeck
         private ModernButton browseRunnerButton;
         private Label runnerStatusLabel;
 
+        private CardPanel portWatchCard;
+        private Pill portWatchPill;
+        private Label portWatchSourcesLabel;
+        private Label portWatchUpdated;
+        private Label portWatchStats;
+        private Label portWatchInstalledLabel;
+        private Label portWatchInstalledDetail;
+        private Label portWatchVodkaLabel;
+        private Label portWatchNote;
+        private Label portWatchHint;
+        private ModernButton openPortWatchButton;
+        private ModernButton refreshPortWatchButton;
+        private ModernButton openVodkaButton;
+        private bool portWatchBusy;
+        private bool portWatchLoaded;
+
         public MainForm()
         {
             config = AppConfig.Load(AppPaths.ConfigFile);
@@ -138,6 +156,7 @@ namespace SaveDeck
             BuildSidebar();
             BuildActiveSection();
             BuildLaunchCard();
+            BuildPortWatchCard();
 
             BuildHeader();
             BuildStatusBar();
@@ -192,6 +211,11 @@ namespace SaveDeck
             backupsPage.BackColor = Color.Transparent;
             backupsPage.Visible = false;
             Controls.Add(backupsPage);
+
+            portWatchPage = new Panel();
+            portWatchPage.BackColor = Color.Transparent;
+            portWatchPage.Visible = false;
+            Controls.Add(portWatchPage);
 
             activeBanner = new CardPanel();
             activeBanner.Accent = Theme.Tint(Theme.Green, 190);
@@ -464,9 +488,13 @@ namespace SaveDeck
             backupsButton.Accent = Theme.Green;
             launchNavButton = MakeSideButton("Launch", "\uE768", 176);
             launchNavButton.Kind = ButtonKind.Ghost;
+            portWatchNavButton = MakeSideButton("PortWatch", "\uE8AD", 256);
+            portWatchNavButton.Kind = ButtonKind.Ghost;
+            portWatchNavButton.Accent = Theme.Cyan;
 
             profilesNavButton.Click += delegate { ShowPage(false); };
             launchNavButton.Click += delegate { ShowPage(true); };
+            portWatchNavButton.Click += delegate { ShowPageKind(PagePortWatch); };
 
             tips = new ToolTip();
             tips.InitialDelay = 1200;
@@ -475,6 +503,7 @@ namespace SaveDeck
             tips.SetToolTip(profilesNavButton, "Profiles - pick who is playing");
             tips.SetToolTip(backupsButton, "Backups - restore or upload saved copies");
             tips.SetToolTip(launchNavButton, "Launch settings for the next game session");
+            tips.SetToolTip(portWatchNavButton, "PortWatch status and runner source checks");
             tips.SetToolTip(newButton, "Create a new empty profile");
             tips.SetToolTip(importButton, "Import a save folder into a new profile");
             tips.SetToolTip(duplicateButton, "Copy the selected profile");
@@ -771,6 +800,93 @@ namespace SaveDeck
             launchCard.Controls.Add(launchButton);
         }
 
+        private void BuildPortWatchCard()
+        {
+            portWatchCard = new CardPanel();
+            portWatchCard.Accent = Theme.Tint(Theme.Cyan, 190);
+            portWatchCard.Padding = new Padding(0);
+            portWatchPage.Controls.Add(portWatchCard);
+
+            Label title = MakeSectionLabel("PORTWATCH", 20, 18);
+            title.Font = Theme.H3;
+            title.ForeColor = Theme.Text;
+            portWatchCard.Controls.Add(title);
+
+            portWatchPill = new Pill();
+            portWatchPill.SetState("CHECKING", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
+            portWatchCard.Controls.Add(portWatchPill);
+
+            portWatchUpdated = MakePortWatchLabel("Tracker: checking...", Theme.BodyBold, Theme.Text);
+            portWatchCard.Controls.Add(portWatchUpdated);
+
+            portWatchStats = MakePortWatchLabel("Tracked builds: -   News: -   Recent removals: -", Theme.Body, Theme.Muted);
+            portWatchCard.Controls.Add(portWatchStats);
+
+            portWatchSourcesLabel = MakeSectionLabel("RUNNER SOURCES", 20, 168);
+            portWatchCard.Controls.Add(portWatchSourcesLabel);
+
+            portWatchInstalledLabel = MakePortWatchLabel("Installed runner source: checking...", Theme.BodyBold, Theme.Text);
+            portWatchCard.Controls.Add(portWatchInstalledLabel);
+
+            portWatchInstalledDetail = MakePortWatchLabel("", Theme.Small, Theme.Muted);
+            portWatchCard.Controls.Add(portWatchInstalledDetail);
+
+            portWatchVodkaLabel = MakePortWatchLabel("VODKA source: checking...", Theme.BodyBold, Theme.Text);
+            portWatchCard.Controls.Add(portWatchVodkaLabel);
+
+            portWatchNote = MakePortWatchLabel("", Theme.Small, Theme.Amber);
+            portWatchCard.Controls.Add(portWatchNote);
+
+            portWatchHint = MakePortWatchLabel(
+                "PortWatch reports live community build status and recent removals. It is a status page, not an update source.",
+                Theme.Small, Theme.Faint);
+            portWatchHint.AutoEllipsis = false;
+            portWatchCard.Controls.Add(portWatchHint);
+
+            openPortWatchButton = new ModernButton();
+            openPortWatchButton.Text = "Open PortWatch";
+            openPortWatchButton.Kind = ButtonKind.Primary;
+            openPortWatchButton.Accent = Theme.Cyan;
+            openPortWatchButton.Glyph = "\uE8A7";
+            openPortWatchButton.Font = Theme.SmallBold;
+            openPortWatchButton.Click += delegate { OpenExternalUrl(Runners.PortWatchUrl, "Open PortWatch"); };
+            portWatchCard.Controls.Add(openPortWatchButton);
+
+            refreshPortWatchButton = new ModernButton();
+            refreshPortWatchButton.Text = "Refresh";
+            refreshPortWatchButton.Kind = ButtonKind.Secondary;
+            refreshPortWatchButton.Glyph = "\uE72C";
+            refreshPortWatchButton.Font = Theme.SmallBold;
+            refreshPortWatchButton.Click += delegate { RefreshPortWatch(true); };
+            portWatchCard.Controls.Add(refreshPortWatchButton);
+
+            openVodkaButton = new ModernButton();
+            openVodkaButton.Text = "VODKA releases";
+            openVodkaButton.Kind = ButtonKind.Ghost;
+            openVodkaButton.Glyph = "\uE8A7";
+            openVodkaButton.Font = Theme.SmallBold;
+            openVodkaButton.Click += delegate { OpenExternalUrl(PortWatchProbe.VodkaReleasesUrl, "Open VODKA releases"); };
+            portWatchCard.Controls.Add(openVodkaButton);
+
+            if (tips != null)
+            {
+                tips.SetToolTip(openPortWatchButton, "Open https://portwatch-vi.xyz/ in your default browser");
+                tips.SetToolTip(refreshPortWatchButton, "Check PortWatch and runner sources again");
+                tips.SetToolTip(openVodkaButton, "Open https://github.com/skuza-oss/vodka/releases in your default browser");
+            }
+        }
+
+        private static Label MakePortWatchLabel(string text, Font font, Color color)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.Font = font;
+            l.ForeColor = color;
+            l.BackColor = Color.Transparent;
+            l.AutoEllipsis = true;
+            return l;
+        }
+
         private static Label MakeSectionLabel(string text, int x, int y)
         {
             Label l = new Label();
@@ -845,13 +961,14 @@ namespace SaveDeck
         private const int PageProfiles = 0;
         private const int PageLaunch = 1;
         private const int PageBackups = 2;
+        private const int PagePortWatch = 3;
 
         private void ShowPage(bool launch)
         {
             ShowPageKind(launch ? PageLaunch : PageProfiles);
         }
 
-        /// <summary>One card at a time (Profiles / Backups / Launch), nav buttons act
+        /// <summary>One card at a time (Profiles / Backups / Launch / PortWatch), nav buttons act
         /// like ordinary page switches: the current page's button is filled.</summary>
         private void ShowPageKind(int kind)
         {
@@ -859,13 +976,17 @@ namespace SaveDeck
             profilesPage.Visible = kind == PageProfiles;
             launchPage.Visible = kind == PageLaunch;
             if (backupsPage != null) backupsPage.Visible = kind == PageBackups;
+            if (portWatchPage != null) portWatchPage.Visible = kind == PagePortWatch;
             if (profilesNavButton != null)
                 profilesNavButton.Kind = kind == PageProfiles ? ButtonKind.Primary : ButtonKind.Ghost;
             if (launchNavButton != null)
                 launchNavButton.Kind = kind == PageLaunch ? ButtonKind.Primary : ButtonKind.Ghost;
             if (backupsButton != null)
                 backupsButton.Kind = kind == PageBackups ? ButtonKind.Primary : ButtonKind.Ghost;
+            if (portWatchNavButton != null)
+                portWatchNavButton.Kind = kind == PagePortWatch ? ButtonKind.Primary : ButtonKind.Ghost;
             if (kind == PageLaunch) RefreshCacheScan();
+            if (kind == PagePortWatch && !portWatchLoaded) RefreshPortWatch(true);
         }
 
         /// <summary>Creates the Backups card content once (embedded, borderless) and
@@ -909,6 +1030,7 @@ namespace SaveDeck
             if (profilesPage != null) profilesPage.SetBounds(132, bodyTop, pageW, pageH);
             if (launchPage != null) launchPage.SetBounds(132, bodyTop, pageW, pageH);
             if (backupsPage != null) backupsPage.SetBounds(132, bodyTop, pageW, pageH);
+            if (portWatchPage != null) portWatchPage.SetBounds(132, bodyTop, pageW, pageH);
 
             bool compact = pageH < 620;
             int bannerH = compact ? 164 : 206;
@@ -949,6 +1071,7 @@ namespace SaveDeck
             if (profilesNavButton != null) profilesNavButton.SetBounds(12, 16, 100, 56);
             if (backupsButton != null) backupsButton.SetBounds(12, 96, 100, 56);
             if (launchNavButton != null) launchNavButton.SetBounds(12, 176, 100, 56);
+            if (portWatchNavButton != null) portWatchNavButton.SetBounds(12, 256, 100, 56);
 
             launchCard.SetBounds(0, 0, pageW, pageH);
             int lw = pageW - 40;
@@ -1040,8 +1163,48 @@ namespace SaveDeck
             }
             launchButton.SetBounds(20, pageH - 64, pageW - 40, 48);
 
+            LayoutPortWatchCard(pageW, pageH);
             LayoutHeader();
             LayoutRunnerRow(h);
+        }
+
+        private void LayoutPortWatchCard(int pageW, int pageH)
+        {
+            if (portWatchCard == null) return;
+            portWatchCard.SetBounds(0, 0, pageW, pageH);
+            int cw = Math.Max(200, pageW - 40);
+            bool wide = cw >= 700 && pageH >= 480;
+            int colW = wide ? (cw - 20) / 2 : cw;
+
+            portWatchPill.Width = Math.Min(220, Math.Max(110, portWatchPill.PreferredWidth()));
+            portWatchPill.SetBounds(20 + cw - portWatchPill.Width, 15, portWatchPill.Width, 24);
+
+            if (wide)
+            {
+                portWatchUpdated.SetBounds(20, 62, colW, 24);
+                portWatchStats.SetBounds(20, 92, colW, 22);
+                portWatchNote.SetBounds(20, 122, colW, 46);
+                portWatchSourcesLabel.SetBounds(40 + colW, 56, colW, 18);
+                portWatchInstalledLabel.SetBounds(40 + colW, 82, colW, 22);
+                portWatchInstalledDetail.SetBounds(40 + colW, 108, colW, 20);
+                portWatchVodkaLabel.SetBounds(40 + colW, 136, colW, 22);
+            }
+            else
+            {
+                portWatchUpdated.SetBounds(20, 58, cw, 22);
+                portWatchStats.SetBounds(20, 84, cw, 20);
+                portWatchNote.SetBounds(20, 110, cw, 40);
+                portWatchSourcesLabel.SetBounds(20, 160, cw, 18);
+                portWatchInstalledLabel.SetBounds(20, 184, cw, 22);
+                portWatchInstalledDetail.SetBounds(20, 208, cw, 20);
+                portWatchVodkaLabel.SetBounds(20, 234, cw, 22);
+            }
+
+            int buttonY = Math.Max(wide ? 240 : 280, pageH - 118);
+            portWatchHint.SetBounds(20, buttonY - 44, cw, 34);
+            openPortWatchButton.SetBounds(20, buttonY, 176, 36);
+            refreshPortWatchButton.SetBounds(204, buttonY, 120, 36);
+            openVodkaButton.SetBounds(332, buttonY, 160, 36);
         }
 
         private void LayoutRunnerRow(int h)

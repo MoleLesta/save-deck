@@ -126,7 +126,7 @@ namespace SaveDeck
             return info;
         }
 
-        /// <summary>Reads the larp.exe SHA-256 advertised by a BUILD.txt, or "" if absent.</summary>
+        /// <summary>Reads the runner exe SHA-256 advertised by a BUILD.txt, or "" if absent.</summary>
         public static string ReadExeSha(string runnerDir)
         {
             if (string.IsNullOrEmpty(runnerDir)) return "";
@@ -136,7 +136,7 @@ namespace SaveDeck
             {
                 foreach (string line in File.ReadAllLines(build))
                 {
-                    Match m = Regex.Match(line, @"larp\.exe\s+SHA-256:\s*([A-Fa-f0-9]{64})", RegexOptions.IgnoreCase);
+                    Match m = Regex.Match(line, @"(?:larp|vodka)\.exe\s+SHA-256:\s*([A-Fa-f0-9]{64})", RegexOptions.IgnoreCase);
                     if (m.Success) return m.Groups[1].Value;
                 }
             }
@@ -402,7 +402,7 @@ namespace SaveDeck
             if (slug.Length == 0)
             {
                 u.Failed = true;
-                u.Error = "No update source is configured for this runner.";
+                u.Error = "No update source is configured for this runner. Check the PortWatch page in SaveDeck for current runners.";
                 return u;
             }
             try
@@ -453,10 +453,23 @@ namespace SaveDeck
                 }
                 return parsed;
             }
+            catch (WebException wex)
+            {
+                u.Failed = true;
+                string msg = wex.Message ?? "Network error.";
+                try
+                {
+                    HttpWebResponse resp = wex.Response as HttpWebResponse;
+                    if (resp != null)
+                        msg = "The runner's source: " + PortWatchProbe.DescribeStatus((int)resp.StatusCode);
+                }
+                catch { }
+                u.Error = msg + " Check the PortWatch page in SaveDeck for current runner status.";
+            }
             catch (Exception ex)
             {
                 u.Failed = true;
-                u.Error = ex.Message;
+                u.Error = ex.Message + " Check the PortWatch page in SaveDeck for current runner status.";
             }
             return u;
         }

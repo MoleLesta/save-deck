@@ -12,6 +12,7 @@ $out = Join-Path $env:TEMP 'SaveDeck.SelfTest.exe'
     /reference:System.IO.Compression.dll `
     (Join-Path $root 'src\Core.cs') `
     (Join-Path $root 'src\RunnerUpdates.cs') `
+    (Join-Path $root 'src\PortWatch.cs') `
     (Join-Path $root 'src\RunnerInstaller.cs') `
     (Join-Path $root 'src\Backups.cs') `
     (Join-Path $root 'src\CloudSync.cs') `

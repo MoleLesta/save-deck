@@ -2156,10 +2156,10 @@ namespace SaveDeck
 
         public ProcessStartInfo BuildStartInfo(out string outLog, out string errLog)
         {
-            string bin = Path.Combine(RunnerDir, "bin");
-            string larp = Path.Combine(bin, "larp.exe");
-            if (!File.Exists(larp))
-                throw new FileNotFoundException("The runner executable was not found. Choose the correct runner folder.", larp);
+            string larp = Runners.LarpExe(RunnerDir);
+            if (string.IsNullOrEmpty(larp) || !File.Exists(larp))
+                throw new FileNotFoundException("The runner executable was not found. Choose the correct runner folder.", string.IsNullOrEmpty(larp) ? Path.Combine(RunnerDir, "bin", "larp.exe") : larp);
+            string bin = Path.GetDirectoryName(larp) ?? Path.Combine(RunnerDir, "bin");
 
             string gameFile = Path.Combine(RunnerDir, "game-dir.txt");
             if (!File.Exists(gameFile))

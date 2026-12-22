@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Windows.Forms;
 
@@ -700,7 +701,7 @@ namespace SaveDeck
                 SetRunnerStatus("check failed", Theme.Amber);
                 runnerTip.SetToolTip(runnerPill,
                     "Could not check GitHub for updates:\n" + update.Error +
-                    "\nClick to open the runner page; right-click to retry.");
+                    "\nClick to open the PortWatch page; right-click to retry.");
                 checkUpdateButton.Enabled = true;
                 checkUpdateButton.Text = "Check update";
                 installUpdateButton.Enabled = false;
@@ -866,6 +867,13 @@ namespace SaveDeck
 
         private void OpenRunnerPage()
         {
+            // When the original source has disappeared, the release URL is dead; send
+            // the user to the built-in PortWatch page instead of a 451/404 browser tab.
+            if (runnerUpdate != null && runnerUpdate.Failed)
+            {
+                ShowPageKind(PagePortWatch);
+                return;
+            }
             string url = runnerUpdate != null && runnerUpdate.ReleaseUrl.Length > 0
                 ? runnerUpdate.ReleaseUrl
                 : runnerInfo != null && runnerInfo.RepoUrl.Length > 0
@@ -873,11 +881,99 @@ namespace SaveDeck
                     : "";
             if (url.Length == 0)
             {
-                SetStatus("No update page is configured for this runner.", Theme.Amber, false);
+                ShowPageKind(PagePortWatch);
                 return;
             }
             try { Process.Start(url); }
             catch (Exception ex) { ShowError("Open runner page", ex); }
+        }
+
+        private void OpenExternalUrl(string url, string caption)
+        {
+            if (string.IsNullOrEmpty(url)) return;
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex) { ShowError(caption, ex); }
+        }
+
+        private void RefreshPortWatch(bool manual)
+        {
+            if (portWatchBusy) return;
+            portWatchBusy = true;
+            portWatchLoaded = true;
+            refreshPortWatchButton.Enabled = false;
+            portWatchPill.SetState("CHECKING", Theme.Faint, Theme.Tint(Theme.Faint, 18), Theme.Muted);
+            portWatchUpdated.Text = "Tracker: checking...";
+            portWatchStats.Text = "Tracked builds: -   News: -   Recent removals: -";
+            portWatchInstalledLabel.Text = "Installed runner source: checking...";
+            portWatchInstalledDetail.Text = "";
+            portWatchVodkaLabel.Text = "VODKA source: checking...";
+
+            RunnerInfo info = runnerInfo;
+            bool vodkaInstalled = Runners.IsVodka(Runners.DetectVodka(""));
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                PortWatchReport report = PortWatchProbe.Load(info, vodkaInstalled);
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        portWatchBusy = false;
+                        refreshPortWatchButton.Enabled = true;
+                        ApplyPortWatchReport(report, manual);
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void ApplyPortWatchReport(PortWatchReport r, bool manual)
+        {
+            if (r == null) return;
+            if (r.TrackerOk)
+            {
+                string when = FormatPortWatchTime(r.Updated);
+                portWatchPill.SetState("TRACKER LIVE", Theme.Cyan, Theme.Tint(Theme.Cyan, 22), Theme.Cyan);
+                portWatchUpdated.Text = "Tracker updated: " + (when.Length > 0 ? when : "recently");
+                portWatchStats.Text = "Tracked builds: " + (r.Efforts >= 0 ? r.Efforts.ToString() : "-") +
+                    "   News: " + (r.News >= 0 ? r.News.ToString() : "-") +
+                    "   Recent removals: " + (r.Removals >= 0 ? r.Removals.ToString() : "-");
+            }
+            else
+            {
+                portWatchPill.SetState("TRACKER OFFLINE", Theme.Amber, Theme.Tint(Theme.Amber, 22), Theme.Amber);
+                portWatchUpdated.Text = "Tracker: unavailable (" + r.TrackerError + ")";
+                portWatchStats.Text = "Tracked builds: -   News: -   Recent removals: -";
+            }
+
+            portWatchInstalledLabel.Text = "Installed runner source: " + r.InstalledSource;
+            portWatchInstalledDetail.Text = r.InstalledSourceDetail;
+            Color sourceColor = r.InstalledSource == "LIVE" ? Theme.Green
+                : r.InstalledSource == "BLOCKED" || r.InstalledSource == "NOT FOUND" || r.InstalledSource == "NO SOURCE"
+                    ? Theme.Amber : Theme.Muted;
+            portWatchInstalledLabel.ForeColor = sourceColor;
+
+            portWatchVodkaLabel.Text = "VODKA source: " + r.VodkaSource +
+                (r.VodkaInstalled ? "  -  installed locally" : "  -  not installed");
+            portWatchVodkaLabel.ForeColor = r.VodkaSource.StartsWith("LIVE", StringComparison.Ordinal) ? Theme.Green : Theme.Amber;
+
+            portWatchNote.Text = r.TakedownReported
+                ? "PortWatch reports a takedown affecting the original runner source. Check there before updating a build."
+                : "";
+            if (manual)
+                SetStatus("PortWatch status refreshed.", Theme.Cyan, false);
+        }
+
+        private static string FormatPortWatchTime(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            DateTime dt;
+            if (DateTime.TryParse(raw, CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out dt))
+                return dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+            return raw;
         }
 
         private void SetStatus(string text)

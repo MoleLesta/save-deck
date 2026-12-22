@@ -14,7 +14,7 @@ namespace SaveDeck
     public static class AppPaths
     {
         /// <summary>App release version (also stamped into the exe assembly info).</summary>
-        public const string AppVersion = "1.0.19";
+        public const string AppVersion = "1.0.20";
 
         public static string LocalAppData
         {
@@ -190,6 +190,8 @@ namespace SaveDeck
 
     public static class Runners
     {
+        public const string PortWatchUrl = "https://portwatch-vi.xyz/";
+
         public static string[] Candidates()
         {
             string l = AppPaths.LocalAppData;
@@ -198,13 +200,51 @@ namespace SaveDeck
                 Path.Combine(l, "CNF-Larp"),
                 Path.Combine(l, "CNF-Larp-Community"),
                 Path.Combine(l, "CNF-Larp-AMD"),
-                Path.Combine(l, "Larp")
+                Path.Combine(l, "Larp"),
+                Path.Combine(l, "vodka"),
+                Path.Combine(l, "VODKA"),
+                Path.Combine(l, "Vodka")
             };
+        }
+
+        public static string LarpExe(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return "";
+            string p = Path.Combine(dir, "bin", "larp.exe");
+            if (File.Exists(p)) return p;
+            p = Path.Combine(dir, "vodka.exe");
+            if (File.Exists(p)) return p;
+            p = Path.Combine(dir, "bin", "vodka.exe");
+            if (File.Exists(p)) return p;
+            return "";
         }
 
         public static bool IsRunner(string dir)
         {
-            return !string.IsNullOrEmpty(dir) && File.Exists(Path.Combine(dir, "bin", "larp.exe"));
+            return LarpExe(dir).Length > 0;
+        }
+
+        public static bool IsVodka(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return false;
+            if (File.Exists(Path.Combine(dir, "bin", "larp.exe"))) return false;
+            return File.Exists(Path.Combine(dir, "vodka.exe")) || File.Exists(Path.Combine(dir, "bin", "vodka.exe"));
+        }
+
+        public static string DetectVodka(string preferred)
+        {
+            if (IsVodka(preferred)) return preferred;
+            string l = AppPaths.LocalAppData;
+            string[] list = new string[]
+            {
+                preferred ?? "",
+                Path.Combine(l, "vodka"),
+                Path.Combine(l, "VODKA"),
+                Path.Combine(l, "Vodka")
+            };
+            foreach (string c in list) if (!string.IsNullOrEmpty(c) && IsVodka(c)) return c;
+            foreach (string c in list) if (!string.IsNullOrEmpty(c) && Directory.Exists(c)) return c;
+            return Path.Combine(l, "vodka");
         }
 
         public static string Detect(string preferred)
